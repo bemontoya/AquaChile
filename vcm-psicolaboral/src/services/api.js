@@ -278,11 +278,8 @@ export async function analizarCandidatoConIA({
 const URL_API = import.meta.env.VITE_API_URL || 'https://aquachile-backend-ljb0.onrender.com';
 
 export async function obtenerTalentosAPI() {
-  const token = localStorage.getItem('token');
-  const response = await fetch(`${URL_API}/api/talentos`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
+  const response = await fetch(`${API_URL}/talentos`, {
+    headers: authHeaders(),
   });
   if (!response.ok) {
     const err = await response.json().catch(() => ({}));

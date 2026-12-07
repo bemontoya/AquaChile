@@ -15,14 +15,22 @@ export default function VistaJefatura({ solicitudes = [], candidatos = [] }) {
 
   const candidatosFiltrados = candidatos.filter((c) => {
     const okArea = filtroArea === 'Todas' || c.familiaCargo === filtroArea;
-    const okEstado = filtroEstado === 'Todos' || c.estado === filtroEstado;
+    const okEstado =
+      filtroEstado === 'Todos' ||
+      c.estado?.toLowerCase() === filtroEstado.toLowerCase();
     return okArea && okEstado;
   });
 
   const total = candidatosFiltrados.length;
-  const pendientes = candidatosFiltrados.filter((c) => c.estado === 'Pendiente').length;
-  const enProceso = candidatosFiltrados.filter((c) => c.estado === 'En Proceso').length;
-  const finalizadas = candidatosFiltrados.filter((c) => c.estado === 'Finalizada').length;
+  const pendientes = candidatosFiltrados.filter(
+    (c) => c.estado?.toLowerCase() === 'pendiente'
+  ).length;
+  const enProceso = candidatosFiltrados.filter(
+    (c) => c.estado?.toLowerCase() === 'en proceso'
+  ).length;
+  const finalizadas = candidatosFiltrados.filter(
+    (c) => c.estado?.toLowerCase() === 'finalizada'
+  ).length;
   const tasaFinalizacion = total > 0 ? Math.round((finalizadas / total) * 100) : 0;
 
   const conPuntajeIA = candidatosFiltrados.filter((c) => typeof c.puntajeIA === 'number');
@@ -35,7 +43,9 @@ export default function VistaJefatura({ solicitudes = [], candidatos = [] }) {
     <div className="w-100">
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
         <div>
-          <span className="badge bg-primary-subtle text-primary mb-1">Panel Ejecutivo de Supervisión</span>
+          <span className="badge bg-primary-subtle text-primary mb-1">
+            Panel Ejecutivo de Supervisión
+          </span>
           <h2 className="h4 fw-bold mb-1" style={{ color: COLOR_MARCA }}>
             Vista de Jefatura — Seguimiento de Selección Psicolaboral
           </h2>
@@ -66,7 +76,7 @@ export default function VistaJefatura({ solicitudes = [], candidatos = [] }) {
           >
             <option value="Todos">Estado: Todos</option>
             <option value="Pendiente">Pendiente</option>
-            <option value="En Proceso">En Proceso</option>
+            <option value="En proceso">En proceso</option>
             <option value="Finalizada">Finalizada</option>
           </select>
         </div>
@@ -77,7 +87,9 @@ export default function VistaJefatura({ solicitudes = [], candidatos = [] }) {
         <div className="col-12 col-sm-6 col-xl-3">
           <div className="card border-0 shadow-sm rounded-3 p-3 h-100">
             <div className="small text-muted fw-semibold">Candidatos en Cartera</div>
-            <div className="display-6 fw-bold mt-1" style={{ color: COLOR_MARCA }}>{total}</div>
+            <div className="display-6 fw-bold mt-1" style={{ color: COLOR_MARCA }}>
+              {total}
+            </div>
             <small className="text-muted">{pendientes} pendientes de entrevista</small>
           </div>
         </div>
@@ -140,52 +152,54 @@ export default function VistaJefatura({ solicitudes = [], candidatos = [] }) {
                   </td>
                 </tr>
               ) : (
-                candidatosFiltrados.map((c) => (
-                  <tr key={c.id}>
-                    <td className="px-4 py-3">
-                      <div className="fw-bold text-dark">{c.nombre}</div>
-                      <small className="text-muted font-monospace">{c.rut}</small>
-                    </td>
-                    <td>
-                      <div className="fw-semibold small text-dark">{c.cargo}</div>
-                      <small className="text-muted">{c.familiaCargo}</small>
-                    </td>
-                    <td>
-                      <span
-                        className={`badge rounded-pill ${
-                          c.estado === 'Finalizada'
-                            ? 'bg-success-subtle text-success'
-                            : c.estado === 'En Proceso'
-                              ? 'bg-primary-subtle text-primary'
-                              : 'bg-warning-subtle text-warning'
-                        }`}
-                      >
-                        {c.estado}
-                      </span>
-                    </td>
-                    <td>
-                      {typeof c.puntajeIA === 'number' ? (
-                        <span className="fw-bold text-primary">{c.puntajeIA}%</span>
-                      ) : (
-                        <span className="text-muted small">—</span>
-                      )}
-                    </td>
-                    <td style={{ maxWidth: '300px' }}>
-                      <div className="small text-secondary text-truncate">
-                        {c.observaciones || c.notas || c.resumenIA || 'Sin observaciones registradas aún'}
-                      </div>
-                    </td>
-                    <td className="text-end px-4">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-light border"
-                        onClick={() => navigate(`/candidatos/${c.id}`)}
-                      >
-                        Ver detalle
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                candidatosFiltrados.map((c) => {
+                  const estadoNormalizado = c.estado?.toLowerCase();
+                  const claseBadge =
+                    estadoNormalizado === 'finalizada'
+                      ? 'bg-success-subtle text-success'
+                      : estadoNormalizado === 'en proceso'
+                        ? 'bg-primary-subtle text-primary'
+                        : 'bg-warning-subtle text-warning';
+
+                  return (
+                    <tr key={c.id}>
+                      <td className="px-4 py-3">
+                        <div className="fw-bold text-dark">{c.nombre}</div>
+                        <small className="text-muted font-monospace">{c.rut}</small>
+                      </td>
+                      <td>
+                        <div className="fw-semibold small text-dark">{c.cargo}</div>
+                        <small className="text-muted">{c.familiaCargo}</small>
+                      </td>
+                      <td>
+                        <span className={`badge rounded-pill ${claseBadge}`}>
+                          {c.estado}
+                        </span>
+                      </td>
+                      <td>
+                        {typeof c.puntajeIA === 'number' ? (
+                          <span className="fw-bold text-primary">{c.puntajeIA}%</span>
+                        ) : (
+                          <span className="text-muted small">—</span>
+                        )}
+                      </td>
+                      <td style={{ maxWidth: '300px' }}>
+                        <div className="small text-secondary text-truncate">
+                          {c.observaciones || c.notas || c.resumenIA || 'Sin observaciones registradas aún'}
+                        </div>
+                      </td>
+                      <td className="text-end px-4">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-light border"
+                          onClick={() => navigate(`/candidatos/${c.id}`)}
+                        >
+                          Ver detalle
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

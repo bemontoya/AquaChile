@@ -445,12 +445,12 @@ app.patch('/api/evaluaciones/:id', verificarToken, async (req, res) => {
   }
 });
 
+
 app.delete('/api/postulaciones/:id', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
   const id = Number(req.params.id);
   try {
     const postulacion = await prisma.postulacion.findUnique({
       where: { id },
-      include: { postulante: { include: { _count: { select: { postulaciones: true } } } } },
     });
 
     if (!postulacion) {
@@ -465,18 +465,38 @@ app.delete('/api/postulaciones/:id', verificarToken, permitirRoles('ANALISTA'), 
       await tx.postulacion.delete({
         where: { id },
       });
-
-      if (postulacion.postulante?._count?.postulaciones <= 1) {
-        await tx.postulante.delete({
-          where: { id: postulacion.postulanteId },
-        });
-      }
+      // Se preserva el registro del Postulante para el Repositorio Histórico de Talentos
     });
 
-    return res.json({ mensaje: 'Candidato y postulación eliminados permanentemente.' });
+    return res.json({
+      mensaje: 'Postulación eliminada. El perfil del candidato se conserva en el Repositorio de Talentos.',
+    });
   } catch (error) {
     console.error('Error al eliminar postulación:', error);
     return res.status(500).json({ error: 'No se pudo eliminar la postulación: ' + error.message });
+  }
+});
+
+// ==========================================
+// 3.1 REPOSITORIO DE TALENTOS (BASE HISTÓRICA DE CANDIDATOS)
+// ==========================================
+app.get('/api/talentos', verificarToken, async (req, res) => {
+  try {
+    const talentos = await prisma.postulante.findMany({
+      include: {
+        postulaciones: {
+          include: {
+            oferta: { select: { id: true, cargo: true, familiaCargo: true, ubicacion: true } },
+            evaluacion: { select: { id: true, estado: true, fechaEvaluacion: true, observaciones: true } },
+          },
+          orderBy: { fechaPostulacion: 'desc' },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json(talentos);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
   }
 });
 
