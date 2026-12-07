@@ -172,6 +172,43 @@ app.patch('/api/ofertas/:id/publicar', verificarToken, permitirRoles('ANALISTA')
   }
 });
 
+
+// ==========================================
+// UTILIDAD: ENVÍO CENTRALIZADO DE CORREOS (BREVO API)
+// ==========================================
+async function enviarCorreoBrevo({ toEmail, toName, subject, htmlContent }) {
+  if (!process.env.BREVO_API_KEY || !toEmail) return false;
+  try {
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'api-key': process.env.BREVO_API_KEY,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: {
+          name: 'AquaChile Reclutamiento',
+          email: process.env.EMAIL_USER || 'benjamin.montoya2006@gmail.com',
+        },
+        to: [{ email: toEmail, name: toName || toEmail }],
+        subject,
+        htmlContent,
+      }),
+    });
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      console.error('Error Brevo:', errData);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.error('Error de red Brevo:', err.message);
+    return false;
+  }
+}
+
+
 // ==========================================
 // 3. POSTULACIONES, CV PERSISTENTE Y EVALUACIONES
 // ==========================================
@@ -326,6 +363,10 @@ app.post('/api/postulaciones', uploadCV.single('cv'), async (req, res) => {
 app.patch('/api/evaluaciones/:id', verificarToken, async (req, res) => {
   const { estado, fechaEvaluacion, observaciones, responsableId, googleEventId, meetLink } = req.body;
   try {
+    const previa = await prisma.solicitudEvaluacion.findUnique({
+      where: { id: Number(req.params.id) },
+    });
+
     const evaluacion = await prisma.solicitudEvaluacion.update({
       where: { id: Number(req.params.id) },
       data: {
@@ -338,10 +379,67 @@ app.patch('/api/evaluaciones/:id', verificarToken, async (req, res) => {
       },
       include: {
         postulacion: { include: { postulante: true, oferta: true } },
-        responsable: { select: { id: true, nombre: true } },
+        responsable: { select: { id: true, nombre: true, email: true } },
       },
     });
-    res.json(evaluacion);
+
+    // Notificar cambio de estado al postulante y al evaluador responsable
+    const cambioEstado = estado && previa && previa.estado !== estado;
+    if (cambioEstado) {
+      const postulante = evaluacion.postulacion?.postulante;
+      const oferta = evaluacion.postulacion?.oferta;
+      const responsable = evaluacion.responsable;
+      const cargoNombre = oferta?.cargo || 'Proceso de Selección';
+
+      // 1) Correo al Postulante
+      if (postulante?.email) {
+        await enviarCorreoBrevo({
+          toEmail: postulante.email,
+          toName: postulante.nombre,
+          subject: `Actualización de tu Postulación (${estado}) - AquaChile`,
+          htmlContent: `
+            <div style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">
+              <h2 style="color: #0d3c61;">Hola ${postulante.nombre},</h2>
+              <p>Te informamos que el estado de tu evaluación psicolaboral para el cargo de <strong>${cargoNombre}</strong> ha sido actualizado a:</p>
+              <div style="margin: 16px 0; padding: 12px 16px; background-color: #f0f7ff; border-left: 4px solid #0d3c61; font-weight: bold; color: #0d3c61;">
+                Estado actual: ${estado}
+              </div>
+              <p>Nuestro equipo continuará informándote oportunamente sobre las siguientes etapas del proceso.</p>
+              <br/>
+              <p>Atentamente,<br/><strong>Equipo de Reclutamiento y Selección - AquaChile</strong></p>
+            </div>
+          `,
+        });
+      }
+
+      // 2) Correo al Evaluador / Responsable asignado
+      if (responsable?.email) {
+        await enviarCorreoBrevo({
+          toEmail: responsable.email,
+          toName: responsable.nombre,
+          subject: `[Seguimiento Interno] Cambio de estado: ${postulante?.nombre} → ${estado}`,
+          htmlContent: `
+            <div style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">
+              <h3 style="color: #0d3c61;">Actualización de Evaluación Psicolaboral</h3>
+              <p>Hola <strong>${responsable.nombre}</strong>,</p>
+              <p>Se registró un cambio de estado en la plataforma:</p>
+              <ul>
+                <li><strong>Candidato:</strong> ${postulante?.nombre} (RUT: ${postulante?.rut})</li>
+                <li><strong>Cargo:</strong> ${cargoNombre}</li>
+                <li><strong>Estado anterior:</strong> ${previa.estado}</li>
+                <li><strong>Nuevo estado:</strong> ${estado}</li>
+              </ul>
+              <p>Ingresa al sistema para revisar el expediente completo.</p>
+            </div>
+          `,
+        });
+      }
+    }
+
+    res.json({
+      ...evaluacion,
+      notificacionEnviada: Boolean(cambioEstado),
+    });
   } catch (error) {
     res.status(400).json({ error: error.message });
   }
@@ -387,13 +485,22 @@ app.delete('/api/postulaciones/:id', verificarToken, permitirRoles('ANALISTA'), 
 // ==========================================
 
 app.post(['/api/enviar-confirmacion', '/api/api/enviar-confirmacion'], async (req, res) => {
-  const { nombre, email, cargo, fecha, hora, notas, meetLink } = req.body;
+  const { nombre, email, cargo, fecha, hora, notas, meetLink, estadoCita } = req.body;
 
   if (!process.env.BREVO_API_KEY) {
     return res.status(500).json({ success: false, error: 'Falta BREVO_API_KEY en Render.' });
   }
 
-  console.log(`Enviando correo vía Brevo API a: ${email} | Meet: ${meetLink || 'Sin enlace'}`);
+  const tieneMeetConfirmado = Boolean(meetLink && meetLink !== 'https://meet.google.com/new');
+  const esReservaPendienteEnlace = estadoCita === 'AGENDADA_SIN_ENLACE' || (fecha && !tieneMeetConfirmado);
+
+  const asuntoCorreo = tieneMeetConfirmado
+    ? 'Citación Confirmada con Google Meet - AquaChile'
+    : esReservaPendienteEnlace
+      ? 'Reserva de Horario de Entrevista (Enlace por confirmar) - AquaChile'
+      : 'Notificación de Proceso - AquaChile';
+
+  console.log(`Enviando correo vía Brevo API a: ${email} | EstadoCita: ${estadoCita || 'GENERAL'}`);
 
   try {
     const response = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -409,21 +516,25 @@ app.post(['/api/enviar-confirmacion', '/api/api/enviar-confirmacion'], async (re
           email: process.env.EMAIL_USER || 'benjamin.montoya2006@gmail.com',
         },
         to: [{ email, name: nombre }],
-        subject: 'Citación de Entrevista Psicolaboral - AquaChile',
+        subject: asuntoCorreo,
         htmlContent: `
           <div style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">
             <h2 style="color: #0d3c61;">Hola ${nombre},</h2>
-            <p>Te confirmamos la gestión asociada al cargo de <strong>${cargo}</strong>.</p>
-            ${fecha ? `<p><strong>Fecha:</strong> ${fecha}${hora ? ` a las ${hora}` : ''}</p>` : ''}
+            <p>Te informamos sobre tu proceso asociado al cargo de <strong>${cargo}</strong>.</p>
+            ${fecha ? `<p><strong>Fecha programada:</strong> ${fecha}${hora ? ` (${hora})` : ''}</p>` : ''}
             ${notas ? `<p><strong>Detalles:</strong> ${notas}</p>` : ''}
             ${
-              meetLink
+              tieneMeetConfirmado
                 ? `<div style="margin: 20px 0; padding: 14px; background-color: #f0f7ff; border-left: 4px solid #0d3c61; border-radius: 4px;">
-                     <p style="margin: 0 0 8px 0;"><strong>Enlace de videollamada (Google Meet):</strong></p>
+                     <p style="margin: 0 0 8px 0; color: #0d3c61;"><strong>Videollamada confirmada (Google Meet):</strong></p>
                      <a href="${meetLink}" target="_blank" style="display: inline-block; padding: 10px 18px; background-color: #0d3c61; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Unirse a la reunión en Google Meet</a>
-                     <p style="margin: 8px 0 0 0; font-size: 12px; color: #555;">O copia este enlace: <a href="${meetLink}">${meetLink}</a></p>
+                     <p style="margin: 8px 0 0 0; font-size: 12px; color: #555;">Enlace directo: <a href="${meetLink}">${meetLink}</a></p>
                    </div>`
-                : ''
+                : esReservaPendienteEnlace
+                  ? `<div style="margin: 20px 0; padding: 14px; background-color: #fff8e6; border-left: 4px solid #d97706; border-radius: 4px;">
+                       <p style="margin: 0; color: #92400e;"><strong>Estado de la sala:</strong> Horario reservado. El enlace definitivo de videollamada o confirmación de sala presencial será enviado a la brevedad por el evaluador asignado.</p>
+                     </div>`
+                  : ''
             }
             <p>Tu proceso de evaluación psicolaboral continúa activo en nuestro sistema.</p>
             <br/>

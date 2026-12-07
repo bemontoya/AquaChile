@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink } from 'react-router-dom';
 
+const COLOR_MARCA = '#0d3c61';
+
 export default function Navbar({ usuario, onLogout }) {
   const nombreMostrar = usuario?.nombre || 'Dra. Marcela Vidal';
   const rolMostrar = usuario?.rol === 'ANALISTA' ? 'Analista Reclutamiento' : 'Evaluadora RRHH';
@@ -10,7 +12,7 @@ export default function Navbar({ usuario, onLogout }) {
     .slice(0, 2)
     .map((p) => p[0].toUpperCase())
     .join('');
-  const [menuAbierto,setMenuAbierto]=useState(false);
+  const [menuAbierto, setMenuAbierto] = useState(false);
   const menuRef = useRef(null);
 
   useEffect(() => {
@@ -24,10 +26,15 @@ export default function Navbar({ usuario, onLogout }) {
     return () => document.removeEventListener('mousedown', cerrarSiAfuera);
   }, [menuAbierto]);
 
-  // Al entrar o salir de una sesión, el menú empieza cerrado
   useEffect(() => {
     setMenuAbierto(false);
   }, [usuario]);
+
+  const claseNavLink = ({ isActive }) =>
+    `nav-link ${isActive ? 'fw-bold text-dark border-bottom border-2 active' : 'text-secondary'}`;
+
+  const estiloNavLink = ({ isActive }) =>
+    isActive ? { borderBottomColor: COLOR_MARCA } : undefined;
 
   return (
     <nav className="navbar navbar-expand bg-white border-bottom px-2 px-md-4 py-2 shadow-sm">
@@ -54,58 +61,45 @@ export default function Navbar({ usuario, onLogout }) {
             {usuario && (
               <>
                 <li className="nav-item">
-                  <NavLink
-                    className={({ isActive }) =>
-                      `nav-link ${isActive ? 'fw-bold text-dark border-bottom border-primary border-2 active' : 'text-secondary'}`
-                    }
-                    to="/dashboard"
-                  >
+                  <NavLink className={claseNavLink} style={estiloNavLink} to="/dashboard">
                     Dashboard
                   </NavLink>
                 </li>
 
                 <li className="nav-item">
-                  <NavLink
-                    className={({ isActive }) =>
-                      `nav-link ${isActive ? 'fw-bold text-dark border-bottom border-primary border-2 active' : 'text-secondary'}`
-                    }
-                    to="/candidatos"
-                  >
+                  <NavLink className={claseNavLink} style={estiloNavLink} to="/candidatos">
                     Candidatos
                   </NavLink>
                 </li>
 
                 <li className="nav-item">
-                  <NavLink
-                    className={({ isActive }) =>
-                      `nav-link ${isActive ? 'fw-bold text-dark border-bottom border-primary border-2 active' : 'text-secondary'}`
-                    }
-                    to="/solicitudes"
-                  >
+                  <NavLink className={claseNavLink} style={estiloNavLink} to="/solicitudes">
                     Solicitudes
                   </NavLink>
                 </li>
 
                 <li className="nav-item">
-                  <NavLink
-                    className={({ isActive }) =>
-                      `nav-link ${isActive ? 'fw-bold text-dark border-bottom border-primary border-2 active' : 'text-secondary'}`
-                    }
-                    to="/ofertas-admin"
-                  >
+                  <NavLink className={claseNavLink} style={estiloNavLink} to="/ofertas-admin">
                     Ofertas
+                  </NavLink>
+                </li>
+
+                <li className="nav-item">
+                  <NavLink className={claseNavLink} style={estiloNavLink} to="/repositorio-talentos">
+                    Repositorio Talentos
+                  </NavLink>
+                </li>
+
+                <li className="nav-item">
+                  <NavLink className={claseNavLink} style={estiloNavLink} to="/jefatura">
+                    Vista Jefatura
                   </NavLink>
                 </li>
               </>
             )}
 
             <li className="nav-item">
-              <NavLink
-                className={({ isActive }) =>
-                  `nav-link ${isActive ? 'fw-bold text-dark border-bottom border-primary border-2 active' : 'text-secondary'}`
-                }
-                to="/empleos"
-              >
+              <NavLink className={claseNavLink} style={estiloNavLink} to="/empleos">
                 Portal Empleos
               </NavLink>
             </li>
@@ -113,53 +107,61 @@ export default function Navbar({ usuario, onLogout }) {
 
           {/* Perfil del usuario o Acceso Interno */}
           {usuario ? (
-            <div className='position-relative' ref={menuRef}>
+            <div className="position-relative" ref={menuRef}>
               <button
-                type='button'
-                className='btn btn-sm p-0 border-0 bg-transparent d-flex align-items-center gap-2'
-                onClick={()=>setMenuAbierto(!menuAbierto)}
+                type="button"
+                className="btn btn-sm p-0 border-0 bg-transparent d-flex align-items-center gap-2"
+                onClick={() => setMenuAbierto(!menuAbierto)}
                 aria-expanded={menuAbierto}
-                title='Menú de perfil'>
-                  <span className='text-end d-none d-sm-block'>
-                    <span className='d-block fw-bold small lh-sm'>{nombreMostrar}</span>
-                  </span>
-                  <span
-                  className='bg-primary text-white rounded-circle d-flex align-items-center justify-content-center fw-bold'
-                  style={{ width: '36px', height: '36px'}}>{iniciales}</span>
-                  <i className='bi bi-chevron-down text-muted small'
-                  style={{transform: menuAbierto ? 'rotate(180deg)':'none'}}></i>
-                </button>
+                title="Menú de perfil"
+              >
+                <span className="text-end d-none d-sm-block">
+                  <span className="d-block fw-bold small lh-sm">{nombreMostrar}</span>
+                </span>
+                <span
+                  className="text-white rounded-circle d-flex align-items-center justify-content-center fw-bold"
+                  style={{ width: '36px', height: '36px', backgroundColor: COLOR_MARCA }}
+                >
+                  {iniciales}
+                </span>
+                <i
+                  className="bi bi-chevron-down text-muted small"
+                  style={{ transform: menuAbierto ? 'rotate(180deg)' : 'none' }}
+                ></i>
+              </button>
 
-                {menuAbierto && (
-                 <> 
-                  <div
-                    className="dropdown-menu dropdown-menu-end show mt-2 shadow-sm"
-                    style={{ display: 'block', minWidth: '230px', zIndex: 1041 }}
-                  >
-                    <div className="px-3 py-2 border-bottom">
-                      <div className="text-muted" style={{ fontSize: '0.75rem' }}>
-                        {usuario?.email || '—'}
-                      </div>
-                      <span className="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle fw-normal mt-2">
-                        {rolMostrar}
-                      </span>
+              {menuAbierto && (
+                <div
+                  className="dropdown-menu dropdown-menu-end show mt-2 shadow-sm"
+                  style={{ display: 'block', minWidth: '230px', zIndex: 1041 }}
+                >
+                  <div className="px-3 py-2 border-bottom">
+                    <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                      {usuario?.email || '—'}
                     </div>
-                    <div className="dropdown-divider"></div>
-                    {onLogout && (
-                      <button
-                        type="button"
-                        className="dropdown-item small text-danger d-flex align-items-center gap-2"
-                        onClick={onLogout}
-                      >
-                        <i className="bi bi-box-arrow-right"></i> Cerrar sesión
-                      </button>
-                    )}
+                    <span className="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle fw-normal mt-2">
+                      {rolMostrar}
+                    </span>
                   </div>
-                </>
+                  <div className="dropdown-divider"></div>
+                  {onLogout && (
+                    <button
+                      type="button"
+                      className="dropdown-item small text-danger d-flex align-items-center gap-2"
+                      onClick={onLogout}
+                    >
+                      <i className="bi bi-box-arrow-right"></i> Cerrar sesión
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           ) : (
-            <NavLink to="/login" className="btn btn-sm text-white fw-semibold px-3" style={{ backgroundColor: '#0d3c61' }}>
+            <NavLink
+              to="/login"
+              className="btn btn-sm text-white fw-semibold px-3"
+              style={{ backgroundColor: COLOR_MARCA }}
+            >
               Acceso RRHH
             </NavLink>
           )}

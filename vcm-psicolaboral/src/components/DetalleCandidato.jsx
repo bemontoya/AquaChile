@@ -71,6 +71,7 @@ export default function DetalleCandidato({ candidatos }) {
     emailDestinatario: candidato?.email ?? '',
     fecha: '',
     bloque: BLOQUES_HORARIOS[1],
+    enlaceManual: '',
     enviarCitacion: true,
   });
 
@@ -80,7 +81,7 @@ export default function DetalleCandidato({ candidatos }) {
   const [guardandoEval, setGuardandoEval] = useState(false);
   const [descargandoCV, setDescargandoCV] = useState(false);
 
-  // Estado para el Asistente de IA (Punto 9 de la pauta)
+  // Estado para el Asistente de IA 
   const [analizandoIA, setAnalizandoIA] = useState(false);
   const [resultadoIA, setResultadoIA] = useState(() => construirResultadoInicialIA(candidato));
 
@@ -99,6 +100,7 @@ export default function DetalleCandidato({ candidatos }) {
       ...prev,
       emailDestinatario: candidato.email ?? '',
       fecha: '',
+      enlaceManual: '',
     }));
     setResultadoIA(construirResultadoInicialIA(candidato));
     setMensaje(null);
@@ -181,6 +183,7 @@ export default function DetalleCandidato({ candidatos }) {
     }
   };
 
+
   const confirmarReunion = async (e) => {
     e.preventDefault();
 
@@ -193,18 +196,24 @@ export default function DetalleCandidato({ candidatos }) {
       return;
     }
 
+    const enlaceManualLimpio = agenda.enlaceManual.trim();
+    if (enlaceManualLimpio && !/^https?:\/\/.+/i.test(enlaceManualLimpio)) {
+      setMensaje({ tipo: 'danger', texto: 'El enlace de videollamada manual debe comenzar con https://' });
+      return;
+    }
+
     const evaluador = EVALUADORES.find((ev) => ev.email === agenda.evaluador) || EVALUADORES[0];
     const horaInicio = agenda.bloque.split(' ')[0] || '10:30';
     const fechaISO = new Date(`${agenda.fecha}T${horaInicio}:00`).toISOString();
-    const notaAgenda = `[Cita Agendada] ${agenda.tipoSesion} el ${agenda.fecha} (${agenda.bloque}) con ${evaluador.nombre}.`;
 
     setGuardando(true);
     setMensaje(null);
 
     try {
       let resultadoGoogle = null;
+      let falloGoogle = false;
 
-      // 1. Si hay Google Client ID configurado, intenta crear el evento en Google Calendar
+      // 1. Intentar crear evento real en Google Calendar si está configurado
       if (import.meta.env.VITE_GOOGLE_CLIENT_ID) {
         try {
           resultadoGoogle = await crearEventoCalendario({
@@ -219,14 +228,22 @@ export default function DetalleCandidato({ candidatos }) {
             notificar: agenda.enviarCitacion,
           });
         } catch (googleErr) {
-          console.warn('Google Calendar omitido, usando persistencia directa en backend:', googleErr.message);
+          falloGoogle = true;
+          console.warn('No se pudo generar sala en Google Calendar:', googleErr.message);
         }
       }
 
-      // 2. Obtener enlace de Google Meet (desde Google Calendar o enlace de sala directo)
-      const enlaceMeetFinal = resultadoGoogle?.enlaceMeet || 'https://meet.google.com/new';
+      // 2. Determinar estado real de la videollamada (NUNCA usar meet.google.com/new)
+      const enlaceMeetReal = resultadoGoogle?.enlaceMeet || enlaceManualLimpio || null;
+      const estadoCita = enlaceMeetReal ? 'CONFIRMADA_CON_MEET' : 'AGENDADA_SIN_ENLACE';
 
-      // 3. Persistir siempre la cita en Neon PostgreSQL y avanzar estado a "En Proceso"
+      const etiquetaEstadoCita = enlaceMeetReal
+        ? `Videollamada confirmada (${enlaceMeetReal})`
+        : 'Sin enlace Meet generado (coordinar enlace o modalidad presencial)';
+
+      const notaAgenda = `[Cita ${estadoCita}] ${agenda.tipoSesion} el ${agenda.fecha} (${agenda.bloque}) con ${evaluador.nombre}. ${etiquetaEstadoCita}.`;
+
+      // 3. Persistir cita en PostgreSQL
       const nuevasObservaciones = form.observaciones
         ? `${form.observaciones}\n${notaAgenda}`
         : notaAgenda;
@@ -237,7 +254,7 @@ export default function DetalleCandidato({ candidatos }) {
           fechaEvaluacion: fechaISO,
           observaciones: nuevasObservaciones,
           ...(resultadoGoogle?.eventId && { googleEventId: resultadoGoogle.eventId }),
-          meetLink: enlaceMeetFinal,
+          ...(enlaceMeetReal && { meetLink: enlaceMeetReal }),
         });
 
         setForm((prev) => ({
@@ -247,7 +264,7 @@ export default function DetalleCandidato({ candidatos }) {
         }));
       }
 
-      // 4. Enviar notificación de citación por correo si está marcado el checkbox
+      // 4. Enviar notificación transparente según si existe o no enlace real
       if (agenda.enviarCitacion) {
         await fetch(`${API_BASE_URL}/api/enviar-confirmacion`, {
           method: 'POST',
@@ -255,20 +272,36 @@ export default function DetalleCandidato({ candidatos }) {
           body: JSON.stringify({
             nombre: candidato.nombre,
             email: agenda.emailDestinatario,
-            cargo: `${form.cargo} — Citación ${agenda.tipoSesion} (${agenda.fecha} · ${agenda.bloque})`,
+            cargo: `${form.cargo} — ${agenda.tipoSesion}`,
             fecha: agenda.fecha,
             hora: agenda.bloque,
-            meetLink: enlaceMeetFinal,
+            meetLink: enlaceMeetReal,
+            estadoCita,
+            notas: enlaceMeetReal
+              ? `Evaluador asignado: ${evaluador.nombre}.`
+              : `Horario reservado con ${evaluador.nombre}. El enlace de videollamada o lugar presencial será confirmado por el evaluador.`,
           }),
         }).catch(() => {});
       }
 
-      setMensaje({
-        tipo: 'success',
-        texto: `Reunión agendada y registrada en base de datos para el ${agenda.fecha} (${agenda.bloque}).`,
-        enlaceEvento: resultadoGoogle?.enlaceEvento,
-        enlaceMeet: enlaceMeetFinal,
-      });
+      // 5. Mostrar feedback claro y honesto en la interfaz
+      if (enlaceMeetReal) {
+        setMensaje({
+          tipo: 'success',
+          titulo: 'Cita confirmada con enlace de videollamada',
+          texto: `Sesión agendada para el ${agenda.fecha} (${agenda.bloque}) y notificada al postulante.`,
+          enlaceEvento: resultadoGoogle?.enlaceEvento,
+          enlaceMeet: enlaceMeetReal,
+        });
+      } else {
+        setMensaje({
+          tipo: 'warning',
+          titulo: falloGoogle
+            ? 'Horario guardado — No se pudo generar el enlace automático en Google Calendar'
+            : 'Horario reservado sin enlace de Google Meet',
+          texto: `La reserva del ${agenda.fecha} (${agenda.bloque}) quedó registrada en el sistema, pero no tiene sala virtual asignada. Se notificó al postulante como reserva pendiente de enlace.`,
+        });
+      }
     } catch (error) {
       setMensaje({ tipo: 'danger', texto: error.message });
     } finally {
@@ -547,6 +580,23 @@ export default function DetalleCandidato({ candidatos }) {
               </div>
 
               <div className="row g-3 mb-3">
+                <div className="mb-3">
+                <label className="form-label small fw-semibold">
+                  Enlace de Google Meet / Videollamada <span className="text-muted fw-normal">(Opcional si no usa Google Calendar)</span>
+                </label>
+                <div className="input-group">
+                  <span className="input-group-text bg-white"><i className="bi bi-camera-video"></i></span>
+                  <input
+                    type="url"
+                    name="enlaceManual"
+                    className="form-control"
+                    placeholder="https://meet.google.com/xxx-yyyy-zzz"
+                    value={agenda.enlaceManual}
+                    onChange={manejarCambioAgenda}
+                  />
+                </div>
+                <div className="form-text">Si se deja vacío y Google Calendar no está conectado, la cita se registrará como reserva pendiente de enlace.</div>
+              </div>
                 <div className="col-6">
                   <label className="form-label small fw-semibold">Fecha de la Cita</label>
                   <input type="date" name="fecha" min={hoy} className="form-control" value={agenda.fecha} onChange={manejarCambioAgenda} />
@@ -574,17 +624,24 @@ export default function DetalleCandidato({ candidatos }) {
                 </label>
               </div>
 
+
+
               {mensaje && (
                 <div className={`alert alert-${mensaje.tipo} py-2 small`} role="alert">
-                  {mensaje.texto}
+                  {mensaje.titulo && <div className="fw-bold mb-1">{mensaje.titulo}</div>}
+                  <div>{mensaje.texto}</div>
                   {mensaje.enlaceMeet && (
-                    <div className="mt-1">
-                      <a href={mensaje.enlaceMeet} target="_blank" rel="noreferrer">Enlace de Google Meet</a>
+                    <div className="mt-2">
+                      <a href={mensaje.enlaceMeet} target="_blank" rel="noreferrer" className="fw-semibold">
+                        <i className="bi bi-camera-video me-1"></i>Abrir sala Google Meet
+                      </a>
                     </div>
                   )}
                   {mensaje.enlaceEvento && (
-                    <div>
-                      <a href={mensaje.enlaceEvento} target="_blank" rel="noreferrer">Ver en Google Calendar</a>
+                    <div className="mt-1">
+                      <a href={mensaje.enlaceEvento} target="_blank" rel="noreferrer">
+                        <i className="bi bi-calendar-event me-1"></i>Ver en Google Calendar
+                      </a>
                     </div>
                   )}
                 </div>

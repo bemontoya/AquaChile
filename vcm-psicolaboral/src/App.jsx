@@ -14,6 +14,8 @@ import DetalleCandidato from './components/DetalleCandidato'
 import Login from './components/Login'
 import PortalEmpleos from './components/PortalEmpleos'
 import AdminOfertas from './components/AdminOfertas'
+import RepositorioTalentos from './components/RepositorioTalentos'
+import VistaJefatura from './components/VistaJefatura'
 import {
   cargarDatosDesdeBD,
   sincronizarEstadoEvaluacion,
@@ -121,6 +123,22 @@ export default function App() {
 
           {/* Rutas Protegidas con JWT */}
           <Route
+            path="/repositorio-talentos"
+            element={
+              <RutaProtegida usuario={usuario}>
+                <RepositorioTalentos />
+              </RutaProtegida>
+            }
+          />
+          <Route
+            path="/jefatura"
+            element={
+              <RutaProtegida usuario={usuario}>
+                <VistaJefatura solicitudes={solicitudes} candidatos={candidatos} />
+              </RutaProtegida>
+            }
+          />
+          <Route
             path="/"
             element={
               usuario ? (
@@ -179,9 +197,9 @@ export default function App() {
 
                 {modoSolicitudes === 'tabla' ? (
                   <SolicitudesTabla 
-                  solicitudes={solicitudesFiltradas}
-                  candidatos={candidatos}
-                  onActualizar={handleActualizarSolicitudes}
+                    solicitudes={solicitudesFiltradas}
+                    candidatos={candidatos}
+                    onActualizar={handleActualizarSolicitudes}
                   />
                 ) : (
                   <KanbanSolicitudes
@@ -223,4 +241,20 @@ export default function App() {
       </main>
     </div>
   )
+}
+
+const URL_API = import.meta.env.VITE_API_URL || 'https://aquachile-backend-ljb0.onrender.com';
+
+export async function obtenerTalentosAPI() {
+  const token = localStorage.getItem('token');
+  const response = await fetch(`${URL_API}/api/talentos`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || 'Error al obtener el Repositorio de Talentos.');
+  }
+  return response.json();
 }

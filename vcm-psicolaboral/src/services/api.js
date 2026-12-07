@@ -274,3 +274,19 @@ export async function analizarCandidatoConIA({
   if (!res.ok) throw new Error(data.error || 'Error al ejecutar análisis de IA');
   return data;
 }
+
+const URL_API = import.meta.env.VITE_API_URL || 'https://aquachile-backend-ljb0.onrender.com';
+
+export async function obtenerTalentosAPI() {
+  const token = localStorage.getItem('token');
+  const response = await fetch(`${URL_API}/api/talentos`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!response.ok) {
+    const err = await response.json().catch(() => ({}));
+    throw new Error(err.error || 'Error al obtener el Repositorio de Talentos.');
+  }
+  return response.json();
+}
