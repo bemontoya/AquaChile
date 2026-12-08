@@ -287,3 +287,65 @@ export async function obtenerTalentosAPI() {
   }
   return response.json();
 }
+
+// --- CARPETA DIGITAL DURADERA DEL POSTULANTE ---
+export async function obtenerDocumentosPostulanteAPI(postulanteId) {
+  const res = await fetch(`${API_URL}/postulantes/${postulanteId}/documentos`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error('Error al cargar la carpeta digital del postulante.');
+  return res.json();
+}
+
+export async function subirDocumentoPostulanteAPI(postulanteId, archivo, categoria) {
+  const formData = new FormData();
+  formData.append('archivo', archivo);
+  formData.append('categoria', categoria);
+
+  const res = await fetch(`${API_URL}/postulantes/${postulanteId}/documentos`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: formData,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'No se pudo subir el documento.');
+  return data;
+}
+
+export async function descargarDocumentoPostulanteAPI(docId, nombreArchivo = 'Documento') {
+  const res = await fetch(`${API_URL}/documentos/${docId}/descargar`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error('No se pudo descargar el documento.');
+  const blob = await res.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombreArchivo;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+export async function eliminarDocumentoPostulanteAPI(docId) {
+  const res = await fetch(`${API_URL}/documentos/${docId}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error('No se pudo eliminar el documento.');
+  return res.json();
+}
+
+
+// --- PORTAL PÚBLICO: SEGUIMIENTO DE POSTULACIÓN ---
+export async function consultarEstadoPostulacionAPI({ rut, email }) {
+  const res = await fetch(`${API_URL}/postulaciones/consultar-estado`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rut, email }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'No se encontraron registros para los datos ingresados.');
+  return data;
+}

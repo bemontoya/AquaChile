@@ -16,6 +16,7 @@ import PortalEmpleos from './components/PortalEmpleos'
 import AdminOfertas from './components/AdminOfertas'
 import RepositorioTalentos from './components/RepositorioTalentos'
 import VistaJefatura from './components/VistaJefatura'
+import SeguimientoPostulante from './components/SeguimientoPostulante';
 import {
   cargarDatosDesdeBD,
   sincronizarEstadoEvaluacion,
@@ -119,6 +120,7 @@ export default function App() {
         <Routes>
           {/* Rutas Públicas (Sin Login) */}
           <Route path="/empleos" element={<PortalEmpleos />} />
+          <Route path="/seguimiento" element={<SeguimientoPostulante />} />
           <Route path="/login" element={<Login onLoginExitoso={(u) => setUsuario(u)} />} />
 
           {/* Rutas Protegidas con JWT */}

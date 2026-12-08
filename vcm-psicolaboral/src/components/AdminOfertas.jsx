@@ -7,6 +7,22 @@ import {
   togglePublicarOfertaAPI,
 } from '../services/api';
 
+// Color principal de AquaChile: es el único color de acento de la pantalla
+const COLOR_PRIMARIO = '#0d3c61';
+
+// Estilo común de las tarjetas: borde fino y sin sombra
+const tarjeta = { border: '1px solid #e5e7eb', boxShadow: 'none' };
+
+// Etiqueta pequeña en mayúsculas (se usa en los encabezados de la tabla)
+const estiloEtiqueta = { fontSize: '0.7rem', letterSpacing: '0.05em' };
+
+// Cómo se muestra cada modalidad (en la base de datos se guardan en mayúsculas)
+const NOMBRE_MODALIDAD = {
+  PRESENCIAL: 'Presencial',
+  HIBRIDA: 'Híbrida',
+  REMOTA: 'Remota',
+};
+
 const FORM_INICIAL = {
   cargo: '',
   familiaCargo: '',
@@ -21,6 +37,25 @@ const FORM_INICIAL = {
   rangoSalarial: '',
   publicada: true,
 };
+
+// Estado de la oferta: un punto de color + texto (en vez de un badge)
+function EstadoOferta({ publicada }) {
+  return (
+    <span className="d-inline-flex align-items-center gap-2 text-secondary text-nowrap">
+      <span
+        style={{
+          display: 'inline-block',
+          width: 8,
+          height: 8,
+          borderRadius: '50%',
+          // Publicada: azul marino. Oculta: gris
+          backgroundColor: publicada ? COLOR_PRIMARIO : '#9ca3af',
+        }}
+      />
+      {publicada ? 'Publicada' : 'Oculta'}
+    </span>
+  );
+}
 
 export default function AdminOfertas() {
   const [ofertas, setOfertas] = useState([]);
@@ -98,51 +133,75 @@ export default function AdminOfertas() {
     }
   };
 
+  // Actualiza un campo del formulario (evita repetir código en cada input)
+  const cambiarCampo = (campo) => (e) =>
+    setFormData({ ...formData, [campo]: e.target.value });
+
   return (
     <div className="w-100">
-      <div className="d-flex justify-content-between align-items-center mb-4">
+      {/* Estilos: foco azul marino en los campos, interruptor y efectos al pasar el mouse */}
+      <style>{`
+        .admin-input:focus {
+          border-color: ${COLOR_PRIMARIO};
+          box-shadow: 0 0 0 0.2rem rgba(13, 60, 97, 0.12);
+        }
+        .form-check-input:checked {
+          background-color: ${COLOR_PRIMARIO};
+          border-color: ${COLOR_PRIMARIO};
+        }
+        .form-check-input:focus {
+          border-color: ${COLOR_PRIMARIO};
+          box-shadow: 0 0 0 0.2rem rgba(13, 60, 97, 0.12);
+        }
+        .btn-principal:hover:not(:disabled) { background-color: #0a2f4d !important; }
+      `}</style>
+
+      {/* Encabezado */}
+      <div className="d-flex flex-column flex-md-row justify-content-between align-items-start align-items-md-center mb-4 gap-3">
         <div>
-          <h2 className="h4 fw-bold mb-1 text-dark">Administración de Ofertas Laborales</h2>
+          <h1 className="h4 fw-semibold text-dark mb-1">Administración de ofertas laborales</h1>
           <p className="text-muted small mb-0">
             Crea, edita y controla las vacantes visibles en el Portal Público de Empleos
           </p>
         </div>
         <button
           type="button"
-          className="btn text-white fw-bold"
-          style={{ backgroundColor: '#0d3c61' }}
+          className="btn btn-principal text-white fw-semibold d-flex align-items-center gap-2"
+          style={{ backgroundColor: COLOR_PRIMARIO }}
           onClick={abrirNueva}
         >
-          <i className="bi bi-plus-lg me-1"></i> Nueva Oferta Laboral
+          <i className="bi bi-plus-lg"></i> Nueva oferta laboral
         </button>
       </div>
 
       {error && <div className="alert alert-danger py-2 small">{error}</div>}
 
+      {/* Formulario de creación / edición */}
       {mostrarFormulario && (
-        <div className="card border-0 shadow-sm mb-4">
-          <div className="card-header bg-light fw-bold small text-secondary">
-            {ofertaEditandoId ? 'EDITAR OFERTA LABORAL' : 'PUBLICAR NUEVA OFERTA LABORAL'}
-          </div>
-          <div className="card-body">
+        <div className="card rounded-3 mb-4" style={tarjeta}>
+          <div className="card-body p-4">
+            <h5 className="fs-6 fw-semibold text-dark mb-4">
+              {ofertaEditandoId ? 'Editar oferta laboral' : 'Publicar nueva oferta laboral'}
+            </h5>
+
             <form onSubmit={handleGuardar} className="row g-3">
               <div className="col-md-6">
-                <label className="form-label small fw-semibold">Cargo *</label>
+                <label className="form-label small fw-medium text-secondary">Cargo *</label>
                 <input
                   type="text"
-                  className="form-control"
+                  className="form-control admin-input"
                   value={formData.cargo}
-                  onChange={(e) => setFormData({ ...formData, cargo: e.target.value })}
+                  onChange={cambiarCampo('cargo')}
                   required
                 />
               </div>
 
               <div className="col-md-6">
-                <label className="form-label small fw-semibold">Categoría / Familia *</label>
+                <label className="form-label small fw-medium text-secondary">Categoría / Familia *</label>
                 <select
-                  className="form-select"
+                  className="form-select admin-input"
                   value={formData.familiaCargo}
-                  onChange={(e) => setFormData({ ...formData, familiaCargo: e.target.value })}
+                  onChange={cambiarCampo('familiaCargo')}
                   required
                 >
                   <option value="">Seleccione familia</option>
@@ -153,11 +212,11 @@ export default function AdminOfertas() {
               </div>
 
               <div className="col-md-4">
-                <label className="form-label small fw-semibold">Ubicación *</label>
+                <label className="form-label small fw-medium text-secondary">Ubicación *</label>
                 <select
-                  className="form-select"
+                  className="form-select admin-input"
                   value={formData.ubicacion}
-                  onChange={(e) => setFormData({ ...formData, ubicacion: e.target.value })}
+                  onChange={cambiarCampo('ubicacion')}
                   required
                 >
                   <option value="">Seleccione ubicación</option>
@@ -168,11 +227,11 @@ export default function AdminOfertas() {
               </div>
 
               <div className="col-md-3">
-                <label className="form-label small fw-semibold">Unidad</label>
+                <label className="form-label small fw-medium text-secondary">Unidad</label>
                 <select
-                  className="form-select"
+                  className="form-select admin-input"
                   value={formData.unidad}
-                  onChange={(e) => setFormData({ ...formData, unidad: e.target.value })}
+                  onChange={cambiarCampo('unidad')}
                 >
                   <option value="">Seleccione unidad</option>
                   {UNIDADES.map((u) => (
@@ -182,11 +241,11 @@ export default function AdminOfertas() {
               </div>
 
               <div className="col-md-3">
-                <label className="form-label small fw-semibold">Modalidad *</label>
+                <label className="form-label small fw-medium text-secondary">Modalidad *</label>
                 <select
-                  className="form-select"
+                  className="form-select admin-input"
                   value={formData.modalidad}
-                  onChange={(e) => setFormData({ ...formData, modalidad: e.target.value })}
+                  onChange={cambiarCampo('modalidad')}
                 >
                   <option value="PRESENCIAL">Presencial</option>
                   <option value="HIBRIDA">Híbrida</option>
@@ -195,25 +254,25 @@ export default function AdminOfertas() {
               </div>
 
               <div className="col-md-2">
-                <label className="form-label small fw-semibold">Cupos *</label>
+                <label className="form-label small fw-medium text-secondary">Cupos *</label>
                 <input
                   type="number"
                   min="1"
-                  className="form-control"
+                  className="form-control admin-input"
                   value={formData.cupos}
-                  onChange={(e) => setFormData({ ...formData, cupos: e.target.value })}
+                  onChange={cambiarCampo('cupos')}
                   required
                 />
               </div>
 
               <div className="col-md-6">
-                <label className="form-label small fw-semibold">Rango Salarial</label>
+                <label className="form-label small fw-medium text-secondary">Rango salarial</label>
                 <input
                   type="text"
-                  className="form-control"
+                  className="form-control admin-input"
                   placeholder="Ej: $1.600.000 - $1.900.000 líquido"
                   value={formData.rangoSalarial}
-                  onChange={(e) => setFormData({ ...formData, rangoSalarial: e.target.value })}
+                  onChange={cambiarCampo('rangoSalarial')}
                 />
               </div>
 
@@ -226,62 +285,72 @@ export default function AdminOfertas() {
                     checked={formData.publicada}
                     onChange={(e) => setFormData({ ...formData, publicada: e.target.checked })}
                   />
-                  <label className="form-check-label small fw-semibold" htmlFor="checkPublicada">
+                  <label className="form-check-label small text-secondary" htmlFor="checkPublicada">
                     Publicar inmediatamente en el Portal Público
                   </label>
                 </div>
               </div>
 
               <div className="col-12">
-                <label className="form-label small fw-semibold">Descripción del cargo *</label>
+                <label className="form-label small fw-medium text-secondary">Descripción del cargo *</label>
                 <textarea
-                  className="form-control"
+                  className="form-control admin-input"
                   rows="2"
                   value={formData.descripcion}
-                  onChange={(e) => setFormData({ ...formData, descripcion: e.target.value })}
+                  onChange={cambiarCampo('descripcion')}
                   required
                 />
               </div>
 
               <div className="col-md-6">
-                <label className="form-label small fw-semibold">Funciones principales *</label>
+                <label className="form-label small fw-medium text-secondary">Funciones principales *</label>
                 <textarea
-                  className="form-control"
+                  className="form-control admin-input"
                   rows="3"
                   value={formData.funciones}
-                  onChange={(e) => setFormData({ ...formData, funciones: e.target.value })}
+                  onChange={cambiarCampo('funciones')}
                   required
                 />
               </div>
 
               <div className="col-md-6">
-                <label className="form-label small fw-semibold">Requisitos *</label>
+                <label className="form-label small fw-medium text-secondary">Requisitos *</label>
                 <textarea
-                  className="form-control"
+                  className="form-control admin-input"
                   rows="3"
                   value={formData.requisitos}
-                  onChange={(e) => setFormData({ ...formData, requisitos: e.target.value })}
+                  onChange={cambiarCampo('requisitos')}
                   required
                 />
               </div>
 
               <div className="col-12">
-                <label className="form-label small fw-semibold">Beneficios</label>
+                <label className="form-label small fw-medium text-secondary">Beneficios</label>
                 <textarea
-                  className="form-control"
+                  className="form-control admin-input"
                   rows="2"
                   placeholder="Ej: Seguro complementario de salud, bono de alimentación, buses de acercamiento"
                   value={formData.beneficios}
-                  onChange={(e) => setFormData({ ...formData, beneficios: e.target.value })}
+                  onChange={cambiarCampo('beneficios')}
                 />
               </div>
 
-              <div className="col-12 d-flex justify-content-end gap-2">
-                <button type="button" className="btn btn-outline-secondary" onClick={() => setMostrarFormulario(false)}>
+              {/* Botones del formulario, separados por una línea */}
+              <div className="col-12 d-flex justify-content-end gap-2 pt-3 border-top">
+                <button
+                  type="button"
+                  className="btn btn-light border text-secondary"
+                  onClick={() => setMostrarFormulario(false)}
+                >
                   Cancelar
                 </button>
-                <button type="submit" className="btn text-white fw-bold" style={{ backgroundColor: '#0d3c61' }} disabled={guardando}>
-                  {guardando ? 'Guardando...' : 'Guardar Oferta'}
+                <button
+                  type="submit"
+                  className="btn btn-principal text-white fw-semibold"
+                  style={{ backgroundColor: COLOR_PRIMARIO }}
+                  disabled={guardando}
+                >
+                  {guardando ? 'Guardando...' : 'Guardar oferta'}
                 </button>
               </div>
             </form>
@@ -290,44 +359,65 @@ export default function AdminOfertas() {
       )}
 
       {/* Tabla de ofertas registradas */}
-      <div className="card border-0 shadow-sm">
+      <div className="card rounded-3 overflow-hidden" style={tarjeta}>
         <div className="table-responsive">
           <table className="table table-hover align-middle mb-0 small">
-            <thead className="table-light">
+            <thead
+              className="table-light text-muted text-uppercase"
+              style={estiloEtiqueta}
+            >
               <tr>
-                <th>Cargo</th>
-                <th>Categoría</th>
-                <th>Ubicación / Modalidad</th>
-                <th>Cupos</th>
-                <th>Postulantes</th>
-                <th>Estado</th>
-                <th className="text-end">Acciones</th>
+                <th scope="col" className="ps-4 py-3 fw-medium">Cargo</th>
+                <th scope="col" className="py-3 fw-medium">Categoría</th>
+                <th scope="col" className="py-3 fw-medium">Ubicación / Modalidad</th>
+                <th scope="col" className="py-3 fw-medium">Cupos</th>
+                <th scope="col" className="py-3 fw-medium">Postulantes</th>
+                <th scope="col" className="py-3 fw-medium">Estado</th>
+                <th scope="col" className="text-end pe-4 py-3 fw-medium">Acciones</th>
               </tr>
             </thead>
             <tbody>
-              {ofertas.map((o) => (
-                <tr key={o.id}>
-                  <td className="fw-bold text-dark">{o.cargo}</td>
-                  <td>{o.familiaCargo}</td>
-                  <td>{o.ubicacion} · <span className="badge bg-light text-dark border">{o.modalidad}</span></td>
-                  <td>{o.cupos}</td>
-                  <td>{o._count?.postulaciones ?? 0}</td>
-                  <td>
-                    <span className={`badge ${o.publicada ? 'bg-success' : 'bg-secondary'}`}>
-                      {o.publicada ? 'Publicada' : 'Oculta'}
-                    </span>
+              {/* Mensaje cuando todavía no hay ofertas */}
+              {ofertas.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="text-center text-muted py-5">
+                    Aún no hay ofertas registradas. Crea la primera con "Nueva oferta laboral".
                   </td>
-                  <td className="text-end">
+                </tr>
+              )}
+
+              {/* key = id + posición, por si llegan ofertas con el mismo id */}
+              {ofertas.map((o, indice) => (
+                <tr key={`${o.id}-${indice}`}>
+                  <td className="ps-4 py-3 fw-medium text-dark">{o.cargo}</td>
+                  <td className="text-secondary">{o.familiaCargo}</td>
+
+                  {/* Ubicación arriba y modalidad abajo (en vez de un badge al lado) */}
+                  <td>
+                    <div className="text-dark">{o.ubicacion}</div>
+                    <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                      {NOMBRE_MODALIDAD[o.modalidad] || o.modalidad}
+                    </div>
+                  </td>
+
+                  <td className="text-secondary">{o.cupos}</td>
+                  <td className="text-secondary">{o._count?.postulaciones ?? 0}</td>
+                  <td>
+                    <EstadoOferta publicada={o.publicada} />
+                  </td>
+
+                  {/* Acciones: botones grises y discretos */}
+                  <td className="text-end pe-4 text-nowrap">
                     <button
                       type="button"
-                      className="btn btn-sm btn-outline-primary me-2"
+                      className="btn btn-sm btn-light border text-secondary me-2"
                       onClick={() => abrirEditar(o)}
                     >
                       Editar
                     </button>
                     <button
                       type="button"
-                      className={`btn btn-sm ${o.publicada ? 'btn-outline-warning' : 'btn-outline-success'}`}
+                      className="btn btn-sm btn-light border text-secondary"
                       onClick={() => handleTogglePublicar(o)}
                     >
                       {o.publicada ? 'Despublicar' : 'Publicar'}

@@ -1,5 +1,6 @@
 import { API_URL } from '../services/api';
 import { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { FAMILIAS_CANDIDATOS } from '../data/catalogos';
 import { obtenerOfertasPublicas, enviarPostulacionPublica } from '../services/api';
 
@@ -91,7 +92,7 @@ export default function PortalEmpleos() {
         archivoCV,
       });
 
-      // Enviar correo de confirmación con Resend
+      // Enviar correo de confirmación
       await fetch(`${API_URL}/enviar-confirmacion`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -113,7 +114,7 @@ export default function PortalEmpleos() {
     }
   };
 
-  // Actualiza un campo del formulario de postulación (evita repetir código en cada input)
+  // Actualiza un campo del formulario de postulación
   const cambiarCampo = (campo) => (e) =>
     setFormPostulacion({ ...formPostulacion, [campo]: e.target.value });
 
@@ -129,15 +130,26 @@ export default function PortalEmpleos() {
         .oferta:hover { border-color: #cbd5e1 !important; }
       `}</style>
 
-      {/* Encabezado: texto simple sobre el fondo, sin bloque de color */}
-      <div className="mb-4">
-        <div className="text-muted text-uppercase mb-1" style={estiloEtiqueta}>
-          Trabaja con nosotros
+      {/* Encabezado con acceso directo al portal de seguimiento del candidato */}
+      <div className="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-4">
+        <div>
+          <div className="text-muted text-uppercase mb-1" style={estiloEtiqueta}>
+            Trabaja con nosotros
+          </div>
+          <h1 className="h4 fw-semibold text-dark mb-1">Oportunidades laborales AquaChile</h1>
+          <p className="text-muted small mb-0">
+            Explora nuestras vacantes activas en el sur de Chile y postula adjuntando tu currículum en formato PDF o DOCX.
+          </p>
         </div>
-        <h1 className="h4 fw-semibold text-dark mb-1">Oportunidades laborales AquaChile</h1>
-        <p className="text-muted small mb-0">
-          Explora nuestras vacantes activas en el sur de Chile y postula adjuntando tu currículum en formato PDF o DOCX.
-        </p>
+
+        <Link
+          to="/seguimiento"
+          className="btn btn-sm btn-outline-primary fw-semibold d-flex align-items-center gap-2"
+          style={{ borderColor: COLOR_PRIMARIO, color: COLOR_PRIMARIO }}
+        >
+          <i className="bi bi-person-check"></i>
+          Consultar mi Postulación
+        </Link>
       </div>
 
       {/* Mensaje de éxito */}
@@ -212,12 +224,10 @@ export default function PortalEmpleos() {
         </div>
       ) : (
         <div className="row g-3">
-          {/* key = id + posición, por si llegan ofertas con el mismo id */}
           {ofertas.map((oferta, indice) => (
             <div key={`${oferta.id}-${indice}`} className="col-md-6 col-lg-4">
               <div className="card oferta h-100 rounded-3" style={tarjeta}>
                 <div className="card-body d-flex flex-column p-4">
-                  {/* Familia de cargo como texto pequeño, sin badge */}
                   <div className="text-muted text-uppercase mb-2" style={estiloEtiqueta}>
                     {oferta.familiaCargo}
                   </div>

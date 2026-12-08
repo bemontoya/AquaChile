@@ -7,6 +7,7 @@ import {
   actualizarEvaluacionAPI,
   analizarCandidatoConIA,
 } from '../services/api';
+import CarpetaDigitalPostulante from './CarpetaDigitalPostulante';
 
 const COLOR_MARCA = '#0d3c61';
 const RUTA_LISTADO = '/candidatos';
@@ -182,7 +183,6 @@ export default function DetalleCandidato({ candidatos }) {
       setAnalizandoIA(false);
     }
   };
-
 
   const confirmarReunion = async (e) => {
     e.preventDefault();
@@ -581,22 +581,22 @@ export default function DetalleCandidato({ candidatos }) {
 
               <div className="row g-3 mb-3">
                 <div className="mb-3">
-                <label className="form-label small fw-semibold">
-                  Enlace de Google Meet / Videollamada <span className="text-muted fw-normal">(Opcional si no usa Google Calendar)</span>
-                </label>
-                <div className="input-group">
-                  <span className="input-group-text bg-white"><i className="bi bi-camera-video"></i></span>
-                  <input
-                    type="url"
-                    name="enlaceManual"
-                    className="form-control"
-                    placeholder="https://meet.google.com/xxx-yyyy-zzz"
-                    value={agenda.enlaceManual}
-                    onChange={manejarCambioAgenda}
-                  />
+                  <label className="form-label small fw-semibold">
+                    Enlace de Google Meet / Videollamada <span className="text-muted fw-normal">(Opcional si no usa Google Calendar)</span>
+                  </label>
+                  <div className="input-group">
+                    <span className="input-group-text bg-white"><i className="bi bi-camera-video"></i></span>
+                    <input
+                      type="url"
+                      name="enlaceManual"
+                      className="form-control"
+                      placeholder="https://meet.google.com/xxx-yyyy-zzz"
+                      value={agenda.enlaceManual}
+                      onChange={manejarCambioAgenda}
+                    />
+                  </div>
+                  <div className="form-text">Si se deja vacío y Google Calendar no está conectado, la cita se registrará como reserva pendiente de enlace.</div>
                 </div>
-                <div className="form-text">Si se deja vacío y Google Calendar no está conectado, la cita se registrará como reserva pendiente de enlace.</div>
-              </div>
                 <div className="col-6">
                   <label className="form-label small fw-semibold">Fecha de la Cita</label>
                   <input type="date" name="fecha" min={hoy} className="form-control" value={agenda.fecha} onChange={manejarCambioAgenda} />
@@ -623,8 +623,6 @@ export default function DetalleCandidato({ candidatos }) {
                   (<strong>{agenda.emailDestinatario || 'sin correo'}</strong>).
                 </label>
               </div>
-
-
 
               {mensaje && (
                 <div className={`alert alert-${mensaje.tipo} py-2 small`} role="alert">
@@ -660,6 +658,15 @@ export default function DetalleCandidato({ candidatos }) {
           </div>
         </div>
       </div>
+
+      {/* CARPETA DIGITAL DURADERA DEL POSTULANTE */}
+      <CarpetaDigitalPostulante
+        postulanteId={candidato.id}
+        nombrePostulante={candidato.nombre}
+        carpetaNombre={candidato.carpetaNombre}
+        postulacionIdCV={candidato.postulacionId}
+        cvNombreOriginal={candidato.cvNombreOriginal}
+      />
 
       {/* PANEL DE APOYO INTELIGENCIA ARTIFICIAL (Punto 9 de la rúbrica) */}
       <div className="card border-0 shadow-sm rounded-3 overflow-hidden">

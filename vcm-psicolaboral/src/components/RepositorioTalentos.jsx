@@ -1,35 +1,63 @@
 import { useEffect, useState } from 'react';
-import { obtenerTalentosAPI, descargarCVPrivado } from '../services/api';
+import { obtenerTalentosAPI } from '../services/api';
+import CarpetaDigitalPostulante from './CarpetaDigitalPostulante';
 
+// Color principal de AquaChile: es el único color de acento de la pantalla
 const COLOR_MARCA = '#0d3c61';
+
+// Estilo común de las tarjetas: borde fino y sin sombra
+const tarjeta = { border: '1px solid #e5e7eb', boxShadow: 'none' };
+
+// Etiqueta pequeña en mayúsculas
+const estiloEtiqueta = { fontSize: '0.7rem', letterSpacing: '0.05em' };
+
+// Color del punto según el estado de la evaluación
+const COLOR_EVALUACION = {
+  PENDIENTE: '#b7791f',   // ámbar: falta asignar
+  EN_PROCESO: COLOR_MARCA, // azul marino: en curso
+  FINALIZADA: '#9ca3af',  // gris: terminada
+};
+
+// Convierte "EN_PROCESO" en "En proceso" para mostrarlo
+const formatearEstado = (estado = '') => {
+  const texto = estado.replace(/_/g, ' ').toLowerCase();
+  return texto.charAt(0).toUpperCase() + texto.slice(1);
+};
+
+// Estado de la evaluación: un punto de color + texto (en vez de un badge)
+function EstadoEvaluacion({ estado }) {
+  return (
+    <span className="d-inline-flex align-items-center gap-2 text-secondary" style={{ fontSize: '0.75rem' }}>
+      <span
+        style={{
+          display: 'inline-block',
+          width: 7,
+          height: 7,
+          borderRadius: '50%',
+          backgroundColor: COLOR_EVALUACION[estado] || '#9ca3af',
+        }}
+      />
+      Evaluación: {formatearEstado(estado)}
+    </span>
+  );
+}
 
 export default function RepositorioTalentos() {
   const [talentos, setTalentos] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState(null);
   const [busqueda, setBusqueda] = useState('');
-  const [filtroArea, setFiltroArea] = useState('Todas');
-  const [descargandoId, setDescargandoId] = useState(null);
+  const [filtroFamilia, setFiltroFamilia] = useState('Todas');
+  const [talentoSeleccionado, setTalentoSeleccionado] = useState(null);
 
   useEffect(() => {
-    let activo = true;
-    setCargando(true);
     obtenerTalentosAPI()
-      .then((data) => {
-        if (activo) setTalentos(Array.isArray(data) ? data : []);
-      })
-      .catch((err) => {
-        if (activo) setError(err.message);
-      })
-      .finally(() => {
-        if (activo) setCargando(false);
-      });
-    return () => {
-      activo = false;
-    };
+      .then((data) => setTalentos(Array.isArray(data) ? data : []))
+      .catch((err) => setError(err.message))
+      .finally(() => setCargando(false));
   }, []);
 
-  const areasDisponibles = [
+  const familias = [
     'Todas',
     ...Array.from(
       new Set(
@@ -41,76 +69,78 @@ export default function RepositorioTalentos() {
   ];
 
   const talentosFiltrados = talentos.filter((t) => {
-    const texto = busqueda.toLowerCase();
-    const cargosPrevios = (t.postulaciones || []).map((p) => p.oferta?.cargo || '').join(' ').toLowerCase();
+    const q = busqueda.toLowerCase().trim();
     const coincideTexto =
-      t.nombre?.toLowerCase().includes(texto) ||
-      t.rut?.toLowerCase().includes(texto) ||
-      t.email?.toLowerCase().includes(texto) ||
-      cargosPrevios.includes(texto);
+      !q ||
+      t.nombre?.toLowerCase().includes(q) ||
+      t.rut?.toLowerCase().includes(q) ||
+      t.email?.toLowerCase().includes(q) ||
+      (t.postulaciones || []).some((p) => p.oferta?.cargo?.toLowerCase().includes(q));
 
-    const coincideArea =
-      filtroArea === 'Todas' ||
-      (t.postulaciones || []).some((p) => p.oferta?.familiaCargo === filtroArea);
+    const coincideFamilia =
+      filtroFamilia === 'Todas' ||
+      (t.postulaciones || []).some((p) => p.oferta?.familiaCargo === filtroFamilia);
 
-    return coincideTexto && coincideArea;
+    return coincideTexto && coincideFamilia;
   });
 
-  const handleDescargarUltimoCV = async (talento) => {
-    const postConCV = (talento.postulaciones || []).find((p) => p.cvNombreOriginal || p.cvRutaArchivo);
-    if (!postConCV) return;
-    setDescargandoId(talento.id);
-    try {
-      await descargarCVPrivado(postConCV.id, postConCV.cvNombreOriginal || `CV_${talento.rut}.pdf`);
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      setDescargandoId(null);
-    }
-  };
+  const ultimaPostulacion = talentoSeleccionado?.postulaciones?.[0] || null;
 
   return (
     <div className="w-100">
+      {/* Estilos: foco azul marino en los campos y efecto al pasar el mouse */}
+      <style>{`
+        .talento-input:focus {
+          border-color: ${COLOR_MARCA};
+          box-shadow: 0 0 0 0.2rem rgba(13, 60, 97, 0.12);
+        }
+        .talento:hover { border-color: #cbd5e1 !important; }
+      `}</style>
+
+      {/* Encabezado */}
       <div className="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
         <div>
-          <h2 className="h4 fw-bold mb-1" style={{ color: COLOR_MARCA }}>
-            <i className="bi bi-archive-fill me-2"></i>Repositorio Histórico de Talentos
-          </h2>
+          <h1 className="h4 fw-semibold text-dark mb-1">Repositorio histórico de talentos</h1>
           <p className="text-muted small mb-0">
-            Base centralizada de candidatos evaluados en AquaChile para reconsideración en futuros procesos de selección.
+            Base centralizada de candidatos evaluados en AquaChile con acceso directo a su carpeta digital histórica.
           </p>
         </div>
-        <span className="badge bg-primary-subtle text-primary fs-6 px-3 py-2 rounded-pill">
-          {talentosFiltrados.length} perfiles disponibles
-        </span>
+
+        {/* Total de perfiles: texto simple, sin píldora azul */}
+        <div className="text-md-end">
+          <div className="fs-3 fw-semibold text-dark lh-1">{talentosFiltrados.length}</div>
+          <div className="text-muted small">
+            {talentosFiltrados.length === 1 ? 'perfil disponible' : 'perfiles disponibles'}
+          </div>
+        </div>
       </div>
 
       {/* Filtros */}
-      <div className="card border-0 shadow-sm rounded-3 p-3 mb-4">
+      <div className="card rounded-3 p-3 mb-4" style={tarjeta}>
         <div className="row g-3">
-          <div className="col-12 col-md-7">
+          <div className="col-12 col-md-8">
             <div className="input-group">
-              <span className="input-group-text bg-white">
-                <i className="bi bi-search text-muted"></i>
+              <span className="input-group-text bg-white text-muted border-end-0">
+                <i className="bi bi-search"></i>
               </span>
               <input
                 type="text"
-                className="form-control"
+                className="form-control talento-input border-start-0 ps-1"
                 placeholder="Buscar por nombre, RUT, correo o cargo postulado..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
               />
             </div>
           </div>
-          <div className="col-12 col-md-5">
+          <div className="col-12 col-md-4">
             <select
-              className="form-select"
-              value={filtroArea}
-              onChange={(e) => setFiltroArea(e.target.value)}
+              className="form-select talento-input"
+              value={filtroFamilia}
+              onChange={(e) => setFiltroFamilia(e.target.value)}
             >
-              {areasDisponibles.map((area) => (
-                <option key={area} value={area}>
-                  {area === 'Todas' ? 'Todas las familias de cargo' : area}
+              {familias.map((f) => (
+                <option key={f} value={f}>
+                  {f === 'Todas' ? 'Todas las familias de cargo' : f}
                 </option>
               ))}
             </select>
@@ -118,114 +148,119 @@ export default function RepositorioTalentos() {
         </div>
       </div>
 
-      {cargando && (
-        <div className="text-center py-5 text-muted">
-          <span className="spinner-border spinner-border-sm me-2"></span>
-          Cargando repositorio de talentos...
+      {/* Panel de Carpeta Digital del talento seleccionado */}
+      {talentoSeleccionado && (
+        <div className="mb-4">
+          <div className="d-flex justify-content-between align-items-center mb-2">
+            <span className="small text-secondary">
+              Expediente abierto:{' '}
+              <strong className="text-dark fw-medium">
+                {talentoSeleccionado.nombre} ({talentoSeleccionado.rut})
+              </strong>
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm btn-light border text-secondary"
+              onClick={() => setTalentoSeleccionado(null)}
+            >
+              Cerrar carpeta
+            </button>
+          </div>
+          <CarpetaDigitalPostulante
+            postulanteId={talentoSeleccionado.id}
+            nombrePostulante={talentoSeleccionado.nombre}
+            carpetaNombre={ultimaPostulacion?.carpetaNombre}
+            postulacionIdCV={ultimaPostulacion?.id}
+            cvNombreOriginal={ultimaPostulacion?.cvNombreOriginal}
+          />
         </div>
       )}
 
-      {error && (
-        <div className="alert alert-danger small" role="alert">
-          {error}
+      {cargando ? (
+        <div className="text-center py-5 text-muted small">Cargando repositorio histórico...</div>
+      ) : error ? (
+        <div className="alert alert-danger small">{error}</div>
+      ) : talentosFiltrados.length === 0 ? (
+        <div className="card rounded-3 p-5 text-center text-muted small" style={tarjeta}>
+          No se encontraron candidatos históricos con los filtros aplicados.
         </div>
-      )}
+      ) : (
+        <div className="row g-3">
+          {/* key = id + posición, por si llegan talentos con el mismo id */}
+          {talentosFiltrados.map((t, indice) => (
+            <div key={`${t.id}-${indice}`} className="col-12 col-md-6 col-xl-4">
+              <div className="card talento rounded-3 h-100 p-4 d-flex flex-column justify-content-between" style={tarjeta}>
+                <div>
+                  {/* Nombre, RUT y cantidad de procesos */}
+                  <div className="d-flex justify-content-between align-items-start mb-3 gap-2">
+                    <div>
+                      <h5 className="fs-6 fw-semibold text-dark mb-0">{t.nombre}</h5>
+                      <small className="text-muted font-monospace">{t.rut}</small>
+                    </div>
+                    <span className="text-muted small text-nowrap">
+                      {t.postulaciones?.length || 0}{' '}
+                      {(t.postulaciones?.length || 0) === 1 ? 'proceso' : 'procesos'}
+                    </span>
+                  </div>
 
-      {!cargando && !error && (
-        <div className="card border-0 shadow-sm rounded-3 overflow-hidden">
-          <div className="table-responsive">
-            <table className="table table-hover align-middle mb-0">
-              <thead className="bg-light small text-uppercase text-muted">
-                <tr>
-                  <th className="px-4 py-3">Candidato</th>
-                  <th>Contacto</th>
-                  <th>Historial de Postulaciones</th>
-                  <th>Último Estado</th>
-                  <th className="text-end px-4">Expediente / CV</th>
-                </tr>
-              </thead>
-              <tbody>
-                {talentosFiltrados.length === 0 ? (
-                  <tr>
-                    <td colSpan="5" className="text-center py-4 text-muted">
-                      No se encontraron candidatos en el repositorio con los filtros aplicados.
-                    </td>
-                  </tr>
-                ) : (
-                  talentosFiltrados.map((t) => {
-                    const postulaciones = t.postulaciones || [];
-                    const ultima = postulaciones[0];
-                    const tieneCV = postulaciones.some((p) => p.cvNombreOriginal || p.cvRutaArchivo);
+                  {/* Contacto */}
+                  <div className="small text-secondary mb-3">
+                    <div>
+                      <i className="bi bi-envelope me-2 text-muted"></i>
+                      {t.email}
+                    </div>
+                    {t.telefono && (
+                      <div>
+                        <i className="bi bi-telephone me-2 text-muted"></i>
+                        {t.telefono}
+                      </div>
+                    )}
+                  </div>
 
-                    return (
-                      <tr key={t.id}>
-                        <td className="px-4 py-3">
-                          <div className="fw-bold text-dark">{t.nombre}</div>
-                          <small className="text-muted font-monospace">RUT: {t.rut}</small>
-                        </td>
-                        <td>
-                          <div className="small">{t.email}</div>
-                          <small className="text-muted">{t.telefono || 'Sin teléfono'}</small>
-                        </td>
-                        <td>
-                          {postulaciones.length === 0 ? (
-                            <span className="badge bg-secondary-subtle text-secondary">
-                              Perfil histórico (sin postulación activa)
-                            </span>
-                          ) : (
-                            <div className="d-flex flex-column gap-1">
-                              {postulaciones.map((p) => (
-                                <div key={p.id} className="small">
-                                  <span className="fw-semibold text-dark">{p.oferta?.cargo || 'Cargo general'}</span>
-                                  {p.puntajeIA != null && (
-                                    <span className="badge bg-info-subtle text-info ms-2">
-                                      IA: {p.puntajeIA}%
-                                    </span>
-                                  )}
-                                </div>
-                              ))}
+                  {/* Historial: filas separadas por línea (en vez de cajas grises) */}
+                  <div className="border-top pt-3 mb-3">
+                    <div className="text-muted text-uppercase mb-2" style={estiloEtiqueta}>
+                      Historial de postulaciones
+                    </div>
+
+                    {t.postulaciones && t.postulaciones.length > 0 ? (
+                      t.postulaciones.map((p, i) => (
+                        <div
+                          key={`${p.id}-${i}`}
+                          className={`small ${i > 0 ? 'border-top pt-2 mt-2' : ''}`}
+                        >
+                          <div className="fw-medium text-dark">{p.oferta?.cargo || 'Cargo registrado'}</div>
+                          <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                            {p.oferta?.familiaCargo} · {p.oferta?.ubicacion}
+                          </div>
+                          {p.evaluacion?.estado && (
+                            <div className="mt-1">
+                              <EstadoEvaluacion estado={p.evaluacion.estado} />
                             </div>
                           )}
-                        </td>
-                        <td>
-                          {ultima?.evaluacion?.estado ? (
-                            <span
-                              className={`badge rounded-pill ${
-                                ultima.evaluacion.estado === 'Finalizada'
-                                  ? 'bg-success-subtle text-success'
-                                  : ultima.evaluacion.estado === 'En Proceso'
-                                    ? 'bg-primary-subtle text-primary'
-                                    : 'bg-warning-subtle text-warning'
-                              }`}
-                            >
-                              {ultima.evaluacion.estado}
-                            </span>
-                          ) : (
-                            <span className="badge bg-light text-muted border">Disponible</span>
-                          )}
-                        </td>
-                        <td className="text-end px-4">
-                          {tieneCV ? (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-primary"
-                              disabled={descargandoId === t.id}
-                              onClick={() => handleDescargarUltimoCV(t)}
-                            >
-                              <i className="bi bi-file-earmark-arrow-down me-1"></i>
-                              {descargandoId === t.id ? 'Descargando...' : 'Descargar CV'}
-                            </button>
-                          ) : (
-                            <span className="text-muted small">Sin archivo adjunto</span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="small text-muted fst-italic">
+                        Perfil preservado en base histórica (sin postulación activa).
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="d-grid pt-3 border-top">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-light border text-dark fw-medium"
+                    onClick={() => setTalentoSeleccionado(t)}
+                  >
+                    <i className="bi bi-folder2-open me-1"></i>
+                    Abrir carpeta digital
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

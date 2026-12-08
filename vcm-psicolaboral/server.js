@@ -11,6 +11,7 @@ import mammoth from 'mammoth';
 import { verificarToken, permitirRoles } from './middlewares/auth.js';
 import { configurarSwagger } from './swagger.js';
 import { uploadCV } from './middlewares/uploadCV.js';
+import multer from 'multer';
 
 const require = createRequire(import.meta.url);
 const pdfParse = require('pdf-parse');
@@ -112,6 +113,62 @@ app.get('/api/ofertas/publicas', async (req, res) => {
     res.json(ofertas);
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Consulta pública de estado de postulación por RUT y Email (Vista Postulante)
+app.post('/api/postulaciones/consultar-estado', async (req, res) => {
+  const { rut, email } = req.body;
+
+  if (!rut || !email) {
+    return res.status(400).json({ error: 'Debe ingresar su RUT y correo electrónico registrado.' });
+  }
+
+  try {
+    const postulante = await prisma.postulante.findFirst({
+      where: {
+        rut: rut.trim(),
+        email: { equals: email.trim(), mode: 'insensitive' },
+      },
+      include: {
+        postulaciones: {
+          include: {
+            oferta: {
+              select: {
+                cargo: true,
+                familiaCargo: true,
+                ubicacion: true,
+                modalidad: true,
+              },
+            },
+            evaluacion: {
+              select: {
+                estado: true,
+                fechaEvaluacion: true,
+                meetLink: true,
+                responsable: { select: { nombre: true } },
+              },
+            },
+          },
+          orderBy: { fechaPostulacion: 'desc' },
+        },
+      },
+    });
+
+    if (!postulante) {
+      return res.status(404).json({
+        error: 'No se encontraron postulaciones asociadas al RUT y correo ingresados.',
+      });
+    }
+
+    return res.json({
+      nombre: postulante.nombre,
+      rut: postulante.rut,
+      email: postulante.email,
+      postulaciones: postulante.postulaciones,
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Error al consultar estado: ' + error.message });
   }
 });
 
@@ -497,6 +554,110 @@ app.get('/api/talentos', verificarToken, async (req, res) => {
     res.json(talentos);
   } catch (error) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+
+// ==========================================
+// 3.2 CARPETA DIGITAL DURADERA DEL POSTULANTE
+// ==========================================
+const uploadDocumento = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 }, // Máx 8 MB por archivo
+});
+
+app.get('/api/postulantes/:postulanteId/documentos', verificarToken, async (req, res) => {
+  const postulanteId = Number(req.params.postulanteId);
+  try {
+    const docs = await prisma.documentoPostulante.findMany({
+      where: { postulanteId },
+      select: {
+        id: true,
+        postulanteId: true,
+        nombreOriginal: true,
+        categoria: true,
+        mimeType: true,
+        subidoPor: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json(docs);
+  } catch (error) {
+    res.status(500).json({ error: 'Error al listar documentos: ' + error.message });
+  }
+});
+
+app.post(
+  '/api/postulantes/:postulanteId/documentos',
+  verificarToken,
+  uploadDocumento.single('archivo'),
+  async (req, res) => {
+    const postulanteId = Number(req.params.postulanteId);
+    const categoria = (req.body.categoria || 'Informe Psicolaboral').trim();
+
+    if (!req.file) {
+      return res.status(400).json({ error: 'Debe seleccionar un archivo válido (máx. 8 MB).' });
+    }
+
+    try {
+      const nuevoDoc = await prisma.documentoPostulante.create({
+        data: {
+          postulanteId,
+          nombreOriginal: req.file.originalname,
+          categoria,
+          mimeType: req.file.mimetype,
+          contenidoBase64: req.file.buffer.toString('base64'),
+          subidoPor: req.usuario?.nombre || req.usuario?.email || 'Equipo RRHH',
+        },
+        select: {
+          id: true,
+          postulanteId: true,
+          nombreOriginal: true,
+          categoria: true,
+          mimeType: true,
+          subidoPor: true,
+          createdAt: true,
+        },
+      });
+
+      res.status(201).json(nuevoDoc);
+    } catch (error) {
+      res.status(500).json({ error: 'Error al guardar el documento: ' + error.message });
+    }
+  }
+);
+
+app.get('/api/documentos/:docId/descargar', verificarToken, async (req, res) => {
+  const docId = Number(req.params.docId);
+  try {
+    const doc = await prisma.documentoPostulante.findUnique({
+      where: { id: docId },
+    });
+
+    if (!doc || !doc.contenidoBase64) {
+      return res.status(404).json({ error: 'Documento no encontrado.' });
+    }
+
+    const buffer = Buffer.from(doc.contenidoBase64, 'base64');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(doc.nombreOriginal)}"`
+    );
+    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    return res.send(buffer);
+  } catch (error) {
+    res.status(500).json({ error: 'Error al descargar documento: ' + error.message });
+  }
+});
+
+app.delete('/api/documentos/:docId', verificarToken, async (req, res) => {
+  const docId = Number(req.params.docId);
+  try {
+    await prisma.documentoPostulante.delete({ where: { id: docId } });
+    res.json({ mensaje: 'Documento eliminado de la carpeta digital.' });
+  } catch (error) {
+    res.status(500).json({ error: 'Error al eliminar documento: ' + error.message });
   }
 });
 

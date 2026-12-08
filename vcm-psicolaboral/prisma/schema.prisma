@@ -56,17 +56,32 @@ enum Modalidad {
   REMOTA
 }
 
-// 3. Postulantes / Candidatos
+// 3. Postulantes / Candidatos (Base histórica y carpeta digital duradera)
 model Postulante {
-  id            Int           @id @default(autoincrement())
+  id            Int                   @id @default(autoincrement())
   nombre        String
-  rut           String        @unique
+  rut           String                @unique
   email         String
   telefono      String
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
 
   postulaciones Postulacion[]
+  documentos    DocumentoPostulante[]
+}
+
+// 3.1 Carpeta digital duradera del postulante (Informes, certificados, referencias, tests)
+model DocumentoPostulante {
+  id              Int        @id @default(autoincrement())
+  postulanteId    Int
+  postulante      Postulante @relation(fields: [postulanteId], references: [id], onDelete: Cascade)
+  nombreOriginal  String
+  categoria       String     @default("Otro")
+  mimeType        String?
+  rutaArchivo     String?
+  contenidoBase64 String?    @db.Text
+  subidoPor       String?
+  createdAt       DateTime   @default(now())
 }
 
 // 4. Postulaciones (Vincula Postulante + Oferta + Carpeta/CV + Resumen IA)
