@@ -1,16 +1,19 @@
-﻿require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const path = require('path');
-const fs = require('fs');
-const multer = require('multer');
-const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
-const { Resend } = require('resend');
-const pdfParseModule = require('pdf-parse');
-const PDFParseClass = pdfParseModule.PDFParse || pdfParseModule.default?.PDFParse;
-const mammoth = require('mammoth');
-const { PrismaClient } = require('@prisma/client');
+﻿import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import multer from 'multer';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { Resend } from 'resend';
+import { PDFParse } from 'pdf-parse';
+import mammoth from 'mammoth';
+import { PrismaClient } from '@prisma/client';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
 const prisma = new PrismaClient();
@@ -36,15 +39,14 @@ async function extraerTextoDesdeBuffer(buffer, nombreArchivo) {
   try {
     const ext = path.extname(nombreArchivo || '').toLowerCase();
     if (ext === '.pdf') {
-      let rawText = '';
-      if (typeof pdfParseModule === 'function') {
-        const data = await pdfParseModule(buffer);
-        rawText = data.text || '';
-      } else if (PDFParseClass) {
-        const parser = new PDFParseClass({ data: buffer });
-        const result = await parser.getText();
-        rawText = result.text || '';
+      const uint8 = new Uint8Array(buffer);
+      const parser = new PDFParse({ data: uint8 });
+      const result = await parser.getText();
+      const rawText = typeof result === 'string' ? result : result?.text || '';
+      if (typeof parser.destroy === 'function') {
+        await parser.destroy().catch(() => {});
       }
+      console.log('PDF extraído correctamente (chars):', rawText.length);
       return rawText.replace(/\s+/g, ' ').trim().slice(0, 8000);
     }
     if (ext === '.docx') {
@@ -53,7 +55,7 @@ async function extraerTextoDesdeBuffer(buffer, nombreArchivo) {
     }
     return '';
   } catch (err) {
-    console.error('Error extrayendo texto del CV:', err.message);
+    console.error('Error extrayendo texto del CV:', err);
     return '';
   }
 }
@@ -821,6 +823,35 @@ INSTRUCCIONES DE EVALUACIÓN:
   ]
 }`;
 
+    // Detectar un modelo activo disponible en la cuenta de Groq
+    let modeloIA = 'llama-3.1-8b-instant';
+    try {
+      const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (modelsRes.ok) {
+        const modelsData = await modelsRes.json();
+        const idsDisponibles = (modelsData.data || []).map((m) => m.id);
+        const preferidos = [
+          'llama-3.3-70b-versatile',
+          'openai/gpt-oss-120b',
+          'meta-llama/llama-4-scout-17b-16e-instruct',
+          'qwen/qwen3-32b',
+          'llama-3.1-8b-instant',
+        ];
+        const encontrado = preferidos.find((p) => idsDisponibles.includes(p));
+        if (encontrado) {
+          modeloIA = encontrado;
+        } else if (idsDisponibles.length > 0) {
+          modeloIA =
+            idsDisponibles.find((id) => !id.includes('whisper') && !id.includes('guard')) ||
+            idsDisponibles[0];
+        }
+      }
+    } catch {
+      // Usa el modelo fallback si falla el listado
+    }
+
     const groqResponse = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -828,7 +859,7 @@ INSTRUCCIONES DE EVALUACIÓN:
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
+        model: modeloIA,
         temperature: 0.2,
         response_format: { type: 'json_object' },
         messages: [
