@@ -17,6 +17,15 @@ const CATEGORIAS = [
   'Otro Documento',
 ];
 
+function limpiarNombreArchivo(nombre, fallback = 'Archivo') {
+  if (!nombre) return fallback;
+  try {
+    return decodeURIComponent(escape(nombre));
+  } catch {
+    return nombre;
+  }
+}
+
 export default function CarpetaDigitalPostulante({
   postulanteId,
   nombrePostulante,
@@ -90,6 +99,11 @@ export default function CarpetaDigitalPostulante({
       setMensaje({ tipo: 'danger', texto: err.message });
     }
   };
+
+  const nombreCVLimpio = limpiarNombreArchivo(
+    cvNombreOriginal,
+    'CV_Postulante.pdf'
+  );
 
   return (
     <div className="card border-0 shadow-sm rounded-3 mb-4">
@@ -181,18 +195,13 @@ export default function CarpetaDigitalPostulante({
                     <span className="badge bg-secondary-subtle text-dark me-2">
                       Currículum Vitae
                     </span>
-                    <span className="fw-semibold small">
-                      {cvNombreOriginal || 'CV_Postulante.pdf'}
-                    </span>
+                    <span className="fw-semibold small">{nombreCVLimpio}</span>
                   </div>
                   <button
                     type="button"
                     className="btn btn-sm btn-outline-primary"
                     onClick={() =>
-                      descargarCVPrivado(
-                        postulacionIdCV,
-                        cvNombreOriginal || 'CV_Postulante.pdf'
-                      )
+                      descargarCVPrivado(postulacionIdCV, nombreCVLimpio)
                     }
                   >
                     <i className="bi bi-download me-1"></i> Descargar CV
@@ -210,51 +219,57 @@ export default function CarpetaDigitalPostulante({
                   certificados o referencias).
                 </div>
               ) : (
-                documentos.map((doc) => (
-                  <div
-                    key={doc.id}
-                    className="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2 py-2.5"
-                  >
-                    <div>
-                      <span className="badge bg-info-subtle text-info-emphasis me-2">
-                        {doc.categoria}
-                      </span>
-                      <span className="fw-semibold small text-dark">
-                        {doc.nombreOriginal}
-                      </span>
-                      <div
-                        className="text-muted"
-                        style={{ fontSize: '0.75rem' }}
-                      >
-                        Subido por {doc.subidoPor || 'RRHH'} •{' '}
-                        {new Date(doc.createdAt).toLocaleDateString('es-CL')}
+                documentos.map((doc) => {
+                  const nombreDocLimpio = limpiarNombreArchivo(
+                    doc.nombreOriginal,
+                    'Documento'
+                  );
+                  return (
+                    <div
+                      key={doc.id}
+                      className="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2 py-2.5"
+                    >
+                      <div>
+                        <span className="badge bg-info-subtle text-info-emphasis me-2">
+                          {doc.categoria}
+                        </span>
+                        <span className="fw-semibold small text-dark">
+                          {nombreDocLimpio}
+                        </span>
+                        <div
+                          className="text-muted"
+                          style={{ fontSize: '0.75rem' }}
+                        >
+                          Subido por {doc.subidoPor || 'RRHH'} •{' '}
+                          {new Date(doc.createdAt).toLocaleDateString('es-CL')}
+                        </div>
+                      </div>
+
+                      <div className="d-flex gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary"
+                          onClick={() =>
+                            descargarDocumentoPostulanteAPI(
+                              doc.id,
+                              nombreDocLimpio
+                            )
+                          }
+                        >
+                          <i className="bi bi-download me-1"></i> Descargar
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          onClick={() => handleEliminar(doc.id)}
+                          title="Eliminar documento"
+                        >
+                          <i className="bi bi-trash"></i>
+                        </button>
                       </div>
                     </div>
-
-                    <div className="d-flex gap-2">
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-primary"
-                        onClick={() =>
-                          descargarDocumentoPostulanteAPI(
-                            doc.id,
-                            doc.nombreOriginal
-                          )
-                        }
-                      >
-                        <i className="bi bi-download me-1"></i> Descargar
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-outline-danger"
-                        onClick={() => handleEliminar(doc.id)}
-                        title="Eliminar documento"
-                      >
-                        <i className="bi bi-trash"></i>
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </>

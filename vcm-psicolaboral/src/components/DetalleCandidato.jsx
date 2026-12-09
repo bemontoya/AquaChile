@@ -36,6 +36,15 @@ const ESTADOS_EVALUACION = ['Pendiente', 'En Proceso', 'Finalizada'];
 
 const hoy = new Date().toISOString().split('T')[0];
 
+function limpiarNombreArchivo(nombre, fallback = 'Sin archivo adjunto en BD') {
+  if (!nombre) return fallback;
+  try {
+    return decodeURIComponent(escape(nombre));
+  } catch {
+    return nombre;
+  }
+}
+
 function construirResultadoInicialIA(candidato) {
   if (!candidato?.resumenIA) return null;
   return {
@@ -126,7 +135,10 @@ export default function DetalleCandidato({ candidatos }) {
     setDescargandoCV(true);
     setMensajeEval(null);
     try {
-      await descargarCVPrivado(candidato.postulacionId, candidato.cvNombreOriginal || 'CV_Postulante.pdf');
+      await descargarCVPrivado(
+        candidato.postulacionId,
+        limpiarNombreArchivo(candidato.cvNombreOriginal, 'CV_Postulante.pdf')
+      );
     } catch (error) {
       setMensajeEval({ tipo: 'danger', texto: error.message });
     } finally {
@@ -399,7 +411,7 @@ export default function DetalleCandidato({ candidatos }) {
               {descargandoCV ? 'Descargando CV...' : 'Descargar CV Privado'}
             </button>
             <small className="text-muted" style={{ fontSize: '0.75rem' }}>
-              {candidato.cvNombreOriginal || 'Sin archivo adjunto en BD'}
+              {limpiarNombreArchivo(candidato.cvNombreOriginal)}
             </small>
           </div>
         </div>

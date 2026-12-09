@@ -1,39 +1,51 @@
-﻿import 'dotenv/config';
-import fs from 'fs';
-import path from 'path';
-import { createRequire } from 'module';
-import express from 'express';
-import cors from 'cors';
-import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { PrismaClient } from '@prisma/client';
-import mammoth from 'mammoth';
-import { verificarToken, permitirRoles } from './middlewares/auth.js';
-import { configurarSwagger } from './swagger.js';
-import { uploadCV } from './middlewares/uploadCV.js';
-import multer from 'multer';
-
-const require = createRequire(import.meta.url);
-const pdfParse = require('pdf-parse');
+﻿require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
+const fs = require('fs');
+const multer = require('multer');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { Resend } = require('resend');
+const pdfParseModule = require('pdf-parse');
+const PDFParseClass = pdfParseModule.PDFParse || pdfParseModule.default?.PDFParse;
+const mammoth = require('mammoth');
+const { PrismaClient } = require('@prisma/client');
 
 const app = express();
 const prisma = new PrismaClient();
+const resend = new Resend(process.env.RESEND_API_KEY);
+const JWT_SECRET = process.env.JWT_SECRET || 'aquachile_jwt_secret_2026';
 
 app.use(cors());
 app.use(express.json());
 
-// Activar documentación Swagger en http://localhost:3001/api-docs
-configurarSwagger(app);
+// ==========================================
+// UTILIDADES: CODIFICACIÓN Y EXTRACCIÓN DE TEXTO (PDF / DOCX)
+// ==========================================
+function decodificarNombreArchivo(nombre) {
+  if (!nombre) return 'Archivo';
+  try {
+    return Buffer.from(nombre, 'latin1').toString('utf8');
+  } catch {
+    return nombre;
+  }
+}
 
-// ==========================================
-// UTILIDAD: EXTRACCIÓN DE TEXTO DE CV (PDF / DOCX)
-// ==========================================
 async function extraerTextoDesdeBuffer(buffer, nombreArchivo) {
   try {
     const ext = path.extname(nombreArchivo || '').toLowerCase();
     if (ext === '.pdf') {
-      const data = await pdfParse(buffer);
-      return (data.text || '').replace(/\s+/g, ' ').trim().slice(0, 8000);
+      let rawText = '';
+      if (typeof pdfParseModule === 'function') {
+        const data = await pdfParseModule(buffer);
+        rawText = data.text || '';
+      } else if (PDFParseClass) {
+        const parser = new PDFParseClass({ data: buffer });
+        const result = await parser.getText();
+        rawText = result.text || '';
+      }
+      return rawText.replace(/\s+/g, ' ').trim().slice(0, 8000);
     }
     if (ext === '.docx') {
       const result = await mammoth.extractRawText({ buffer });
@@ -46,73 +58,376 @@ async function extraerTextoDesdeBuffer(buffer, nombreArchivo) {
   }
 }
 
-// ==========================================
-// 0. HEALTH CHECK & WARM-UP (DESPERTAR RENDER + NEON)
-// ==========================================
-app.get('/api/health', async (req, res) => {
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
-  } catch (error) {
-    res.status(503).json({ status: 'warming_up', error: error.message });
+function anonimizarTextoCV(texto, datosCandidato = {}) {
+  if (!texto) return '';
+  let limpio = texto;
+  limpio = limpio.replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[EMAIL_ANONIMIZADO]');
+  limpio = limpio.replace(/\b\d{1,2}\.?\d{3}\.?\d{3}-[\dkK]\b/g, '[RUT_ANONIMIZADO]');
+  limpio = limpio.replace(/(\+?56\s?)?(\(?0?9\)?\s?)?\d{4}[\s-]?\d{4}/g, '[TELEFONO_ANONIMIZADO]');
+
+  if (datosCandidato.nombre) {
+    const partesNombre = datosCandidato.nombre
+      .split(/\s+/)
+      .filter((p) => p.length >= 3);
+    for (const parte of partesNombre) {
+      const regex = new RegExp(`\\b${parte.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi');
+      limpio = limpio.replace(regex, '[CANDIDATO]');
+    }
   }
+  return limpio;
+}
+
+// ==========================================
+// CONFIGURACIÓN DE ALMACENAMIENTO PRIVADO DE CVs
+// ==========================================
+const UPLOADS_ROOT = path.join(__dirname, 'uploads_privados');
+if (!fs.existsSync(UPLOADS_ROOT)) {
+  fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
+}
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const nombreLimpio = (req.body.nombre || 'postulante')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]/g, '_')
+      .replace(/_+/g, '_');
+
+    const carpetaNombre = `${nombreLimpio}_${Date.now()}`;
+    const rutaCarpeta = path.join(UPLOADS_ROOT, carpetaNombre);
+
+    fs.mkdirSync(rutaCarpeta, { recursive: true });
+    req.carpetaPostulante = carpetaNombre;
+    cb(null, rutaCarpeta);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    cb(null, `CV_${Date.now()}${ext}`);
+  },
+});
+
+const uploadCV = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const permitidos = [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ];
+    if (permitidos.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Solo se permiten archivos PDF o DOCX (máx. 5MB).'));
+    }
+  },
 });
 
 // ==========================================
-// 1. AUTENTICACIÓN (JWT)
+// MIDDLEWARE DE AUTENTICACIÓN Y ROLES
 // ==========================================
+function verificarToken(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Acceso denegado. Token no proporcionado.' });
+  }
 
+  const token = authHeader.split(' ')[1];
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    req.usuario = decoded;
+    next();
+  } catch {
+    return res.status(403).json({ error: 'Token inválido o expirado.' });
+  }
+}
+
+function permitirRoles(...rolesPermitidos) {
+  return (req, res, next) => {
+    if (!req.usuario || !rolesPermitidos.includes(req.usuario.rol)) {
+      return res.status(403).json({ error: 'No tienes permisos suficientes para realizar esta acción.' });
+    }
+    next();
+  };
+}
+
+// ==========================================
+// 1. AUTENTICACIÓN INTERNA (LOGIN)
+// ==========================================
 app.post('/api/auth/login', async (req, res) => {
   const { email, password } = req.body;
+
   try {
     const usuario = await prisma.usuario.findUnique({ where: { email } });
     if (!usuario || !usuario.activo) {
-      return res.status(401).json({ error: 'Credenciales inválidas' });
+      return res.status(401).json({ error: 'Credenciales inválidas o usuario inactivo.' });
     }
 
     const passwordValida = await bcrypt.compare(password, usuario.password);
     if (!passwordValida) {
-      return res.status(401).json({ error: 'Credenciales inválidas' });
+      return res.status(401).json({ error: 'Credenciales inválidas.' });
     }
 
     const token = jwt.sign(
-      { id: usuario.id, email: usuario.email, rol: usuario.rol, nombre: usuario.nombre },
-      process.env.JWT_SECRET,
+      { id: usuario.id, email: usuario.email, nombre: usuario.nombre, rol: usuario.rol },
+      JWT_SECRET,
       { expiresIn: '8h' }
     );
 
     res.json({
       token,
-      usuario: { id: usuario.id, nombre: usuario.nombre, email: usuario.email, rol: usuario.rol },
+      usuario: {
+        id: usuario.id,
+        nombre: usuario.nombre,
+        email: usuario.email,
+        rol: usuario.rol,
+      },
     });
   } catch (error) {
-    res.status(500).json({ error: 'Error interno al iniciar sesión' });
+    res.status(500).json({ error: 'Error interno al iniciar sesión: ' + error.message });
+  }
+});
+
+app.get('/api/auth/me', verificarToken, (req, res) => {
+  res.json({ usuario: req.usuario });
+});
+
+app.get('/api/usuarios/evaluadores', verificarToken, async (req, res) => {
+  try {
+    const evaluadores = await prisma.usuario.findMany({
+      where: { activo: true },
+      select: { id: true, nombre: true, email: true, rol: true },
+    });
+    res.json(evaluadores);
+  } catch (error) {
+    res.status(500).json({ error: 'Error al obtener evaluadores: ' + error.message });
   }
 });
 
 // ==========================================
-// 2. GESTIÓN DE OFERTAS LABORALES (CRUD)
+// 2. GESTIÓN DE OFERTAS LABORALES
 // ==========================================
-
 app.get('/api/ofertas/publicas', async (req, res) => {
   const { familiaCargo, busqueda } = req.query;
+
   try {
     const ofertas = await prisma.oferta.findMany({
       where: {
         publicada: true,
-        ...(familiaCargo && { familiaCargo }),
-        ...(busqueda && {
-          OR: [
-            { cargo: { contains: busqueda, mode: 'insensitive' } },
-            { ubicacion: { contains: busqueda, mode: 'insensitive' } },
-          ],
-        }),
+        ...(familiaCargo ? { familiaCargo } : {}),
+        ...(busqueda
+          ? {
+              OR: [
+                { cargo: { contains: busqueda, mode: 'insensitive' } },
+                { ubicacion: { contains: busqueda, mode: 'insensitive' } },
+                { descripcion: { contains: busqueda, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
       },
       orderBy: { fechaPublicacion: 'desc' },
     });
     res.json(ofertas);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Error al obtener ofertas públicas: ' + error.message });
+  }
+});
+
+app.get('/api/ofertas', verificarToken, async (req, res) => {
+  try {
+    const ofertas = await prisma.oferta.findMany({
+      include: {
+        creador: { select: { nombre: true, email: true } },
+        _count: { select: { postulaciones: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    res.json(ofertas);
+  } catch (error) {
+    res.status(500).json({ error: 'Error al listar ofertas: ' + error.message });
+  }
+});
+
+app.post('/api/ofertas', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
+  const {
+    cargo,
+    familiaCargo,
+    ubicacion,
+    unidad,
+    modalidad,
+    cupos,
+    descripcion,
+    funciones,
+    requisitos,
+    beneficios,
+    rangoSalarial,
+    publicada,
+  } = req.body;
+
+  try {
+    const nuevaOferta = await prisma.oferta.create({
+      data: {
+        cargo,
+        familiaCargo,
+        ubicacion,
+        unidad: unidad || null,
+        modalidad: modalidad || 'PRESENCIAL',
+        cupos: Number(cupos) || 1,
+        descripcion,
+        funciones,
+        requisitos,
+        beneficios: beneficios || null,
+        rangoSalarial: rangoSalarial || null,
+        publicada: Boolean(publicada),
+        creadorId: req.usuario.id,
+      },
+    });
+    res.status(201).json(nuevaOferta);
+  } catch (error) {
+    res.status(400).json({ error: 'Error al crear oferta laboral: ' + error.message });
+  }
+});
+
+app.put('/api/ofertas/:id', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
+  const id = Number(req.params.id);
+  const {
+    cargo,
+    familiaCargo,
+    ubicacion,
+    unidad,
+    modalidad,
+    cupos,
+    descripcion,
+    funciones,
+    requisitos,
+    beneficios,
+    rangoSalarial,
+    publicada,
+  } = req.body;
+
+  try {
+    const ofertaActualizada = await prisma.oferta.update({
+      where: { id },
+      data: {
+        ...(cargo !== undefined && { cargo }),
+        ...(familiaCargo !== undefined && { familiaCargo }),
+        ...(ubicacion !== undefined && { ubicacion }),
+        ...(unidad !== undefined && { unidad }),
+        ...(modalidad !== undefined && { modalidad }),
+        ...(cupos !== undefined && { cupos: Number(cupos) }),
+        ...(descripcion !== undefined && { descripcion }),
+        ...(funciones !== undefined && { funciones }),
+        ...(requisitos !== undefined && { requisitos }),
+        ...(beneficios !== undefined && { beneficios }),
+        ...(rangoSalarial !== undefined && { rangoSalarial }),
+        ...(publicada !== undefined && { publicada: Boolean(publicada) }),
+      },
+    });
+    res.json(ofertaActualizada);
+  } catch (error) {
+    res.status(400).json({ error: 'Error al actualizar oferta: ' + error.message });
+  }
+});
+
+app.delete('/api/ofertas/:id', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
+  const id = Number(req.params.id);
+  try {
+    await prisma.oferta.delete({ where: { id } });
+    res.json({ mensaje: 'Oferta eliminada correctamente.' });
+  } catch (error) {
+    res.status(400).json({ error: 'No se pudo eliminar la oferta: ' + error.message });
+  }
+});
+
+// ==========================================
+// 3. POSTULACIONES PÚBLICAS Y REPOSITORIO TALENTOS
+// ==========================================
+app.post('/api/postulaciones', uploadCV.single('cv'), async (req, res) => {
+  const {
+    ofertaId,
+    nombre,
+    rut,
+    email,
+    telefono,
+    cargoManual,
+    familiaCargoManual,
+  } = req.body;
+
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Debe adjuntar su currículum en PDF o DOCX.' });
+    }
+
+    const postulante = await prisma.postulante.upsert({
+      where: { rut: rut.trim() },
+      update: { nombre: nombre.trim(), email: email.trim(), telefono: telefono.trim() },
+      create: {
+        nombre: nombre.trim(),
+        rut: rut.trim(),
+        email: email.trim(),
+        telefono: telefono.trim(),
+      },
+    });
+
+    let ofertaFinalId = ofertaId ? Number(ofertaId) : null;
+    if (!ofertaFinalId) {
+      const analistaDefault = await prisma.usuario.findFirst({ where: { rol: 'ANALISTA' } });
+      const ofertaCreada = await prisma.oferta.create({
+        data: {
+          cargo: cargoManual || 'Postulación Espontánea / Ingreso Manual',
+          familiaCargo: familiaCargoManual || 'Operaciones y Producción',
+          ubicacion: 'Puerto Montt, Los Lagos',
+          descripcion: 'Proceso ingresado desde gestión interna de selección.',
+          funciones: 'Evaluación de competencias y perfil profesional.',
+          requisitos: 'Antecedentes curriculares adjuntos.',
+          publicada: false,
+          creadorId: analistaDefault.id,
+        },
+      });
+      ofertaFinalId = ofertaCreada.id;
+    }
+
+    const nombreOriginalLimpio = decodificarNombreArchivo(req.file.originalname);
+    const fileBuffer = fs.readFileSync(req.file.path);
+    const textoCV = await extraerTextoDesdeBuffer(fileBuffer, nombreOriginalLimpio);
+    const base64CV = fileBuffer.toString('base64');
+
+    const postulacion = await prisma.postulacion.create({
+      data: {
+        postulanteId: postulante.id,
+        ofertaId: ofertaFinalId,
+        carpetaNombre: req.carpetaPostulante,
+        cvRutaArchivo: req.file.path,
+        cvNombreOriginal: nombreOriginalLimpio,
+        cvTextoExtraido: textoCV || null,
+        cvContenidoBase64: base64CV,
+      },
+      include: { oferta: true },
+    });
+
+    const evaluadorDefault = await prisma.usuario.findFirst({
+      where: { rol: 'EVALUADOR', activo: true },
+    }) || await prisma.usuario.findFirst({ where: { activo: true } });
+
+    const solicitud = await prisma.solicitudEvaluacion.create({
+      data: {
+        postulacionId: postulacion.id,
+        responsableId: evaluadorDefault.id,
+        estado: 'PENDIENTE',
+      },
+    });
+
+    res.status(201).json({
+      mensaje: 'Postulación recibida y almacenada con éxito.',
+      postulacion,
+      solicitud,
+    });
+  } catch (error) {
+    if (error.code === 'P2002') {
+      return res.status(409).json({ error: 'Ya registraste una postulación para esta oferta laboral.' });
+    }
+    res.status(400).json({ error: 'Error al registrar postulación: ' + error.message });
   }
 });
 
@@ -172,398 +487,105 @@ app.post('/api/postulaciones/consultar-estado', async (req, res) => {
   }
 });
 
-app.get('/api/ofertas', verificarToken, async (req, res) => {
-  try {
-    const ofertas = await prisma.oferta.findMany({
-      include: { _count: { select: { postulaciones: true } } },
-      orderBy: { createdAt: 'desc' },
-    });
-    res.json(ofertas);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-
-app.post('/api/ofertas', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
-  try {
-    const nuevaOferta = await prisma.oferta.create({
-      data: {
-        ...req.body,
-        cupos: Number(req.body.cupos) || 1,
-        creadorId: req.usuario.id,
-      },
-    });
-    res.status(201).json(nuevaOferta);
-  } catch (error) {
-    res.status(400).json({ error: error.message });
-  }
-});
-
-app.put('/api/ofertas/:id', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
-  const { id } = req.params;
-  try {
-    const ofertaActualizada = await prisma.oferta.update({
-      where: { id: Number(id) },
-      data: {
-        ...req.body,
-        ...(req.body.cupos && { cupos: Number(req.body.cupos) }),
-      },
-    });
-    res.json(ofertaActualizada);
-  } catch (error) {
-    res.status(400).json({ error: error.message });
-  }
-});
-
-app.patch('/api/ofertas/:id/publicar', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
-  const { id } = req.params;
-  const { publicada } = req.body;
-  try {
-    const oferta = await prisma.oferta.update({
-      where: { id: Number(id) },
-      data: { publicada: Boolean(publicada) },
-    });
-    res.json(oferta);
-  } catch (error) {
-    res.status(400).json({ error: error.message });
-  }
-});
-
-
-// ==========================================
-// UTILIDAD: ENVÍO CENTRALIZADO DE CORREOS (BREVO API)
-// ==========================================
-async function enviarCorreoBrevo({ toEmail, toName, subject, htmlContent }) {
-  if (!process.env.BREVO_API_KEY || !toEmail) return false;
-  try {
-    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'api-key': process.env.BREVO_API_KEY,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        sender: {
-          name: 'AquaChile Reclutamiento',
-          email: process.env.EMAIL_USER || 'benjamin.montoya2006@gmail.com',
-        },
-        to: [{ email: toEmail, name: toName || toEmail }],
-        subject,
-        htmlContent,
-      }),
-    });
-    if (!response.ok) {
-      const errData = await response.json().catch(() => ({}));
-      console.error('Error Brevo:', errData);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error('Error de red Brevo:', err.message);
-    return false;
-  }
-}
-
-
-// ==========================================
-// 3. POSTULACIONES, CV PERSISTENTE Y EVALUACIONES
-// ==========================================
-
 app.get('/api/postulaciones', verificarToken, async (req, res) => {
   try {
     const postulaciones = await prisma.postulacion.findMany({
-      select: {
-        id: true,
-        postulanteId: true,
-        ofertaId: true,
-        carpetaNombre: true,
-        cvRutaArchivo: true,
-        cvNombreOriginal: true,
-        resumenIA: true,
-        puntajeIA: true,
-        preguntasIA: true,
-        estado: true,
-        fechaPostulacion: true,
+      include: {
         postulante: true,
         oferta: true,
         evaluacion: {
-          include: { responsable: { select: { id: true, nombre: true, email: true } } },
+          include: {
+            responsable: { select: { id: true, nombre: true, email: true } },
+          },
         },
       },
       orderBy: { fechaPostulacion: 'desc' },
     });
     res.json(postulaciones);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Error al obtener postulaciones: ' + error.message });
   }
 });
 
 app.get('/api/postulaciones/:id/cv', verificarToken, async (req, res) => {
+  const id = Number(req.params.id);
   try {
-    const postulacion = await prisma.postulacion.findUnique({
-      where: { id: Number(req.params.id) },
-    });
-
+    const postulacion = await prisma.postulacion.findUnique({ where: { id } });
     if (!postulacion) {
-      return res.status(404).json({ error: 'No se encontró la postulación en la base de datos.' });
+      return res.status(404).json({ error: 'Postulación no encontrada.' });
     }
 
-    const nombreDescarga = postulacion.cvNombreOriginal || 'CV_Postulante.pdf';
+    const nombreDescarga = decodificarNombreArchivo(postulacion.cvNombreOriginal || 'CV_Postulante.pdf');
 
     if (postulacion.cvRutaArchivo && fs.existsSync(path.resolve(postulacion.cvRutaArchivo))) {
       return res.download(path.resolve(postulacion.cvRutaArchivo), nombreDescarga);
     }
 
     if (postulacion.cvContenidoBase64) {
-      const buffer = Buffer.from(postulacion.cvContenidoBase64, 'base64');
+      const fileBuffer = Buffer.from(postulacion.cvContenidoBase64, 'base64');
+      const ext = path.extname(nombreDescarga).toLowerCase();
+      const mimeType =
+        ext === '.pdf'
+          ? 'application/pdf'
+          : ext === '.docx'
+          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          : 'application/octet-stream';
+
       res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(nombreDescarga)}"`);
-      res.setHeader('Content-Type', 'application/octet-stream');
-      return res.send(buffer);
+      res.setHeader('Content-Type', mimeType);
+      return res.send(fileBuffer);
     }
 
-    return res.status(404).json({ error: 'El archivo CV no está disponible en el servidor.' });
+    return res.status(404).json({ error: 'El archivo CV no está disponible en este servidor.' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Error al descargar CV: ' + error.message });
   }
 });
-
-app.post('/api/postulaciones', uploadCV.single('cv'), async (req, res) => {
-  const { ofertaId, nombre, rut, email, telefono, cargo, familiaCargo, ubicacion, unidad } = req.body;
-
-  if (!req.file) {
-    return res.status(400).json({ error: 'Debe adjuntar un archivo CV válido (PDF o DOCX, máx. 5MB).' });
-  }
-
-  try {
-    let ofertaFinalId = ofertaId ? Number(ofertaId) : null;
-
-    if (!ofertaFinalId && cargo) {
-      let ofertaExistente = await prisma.oferta.findFirst({
-        where: { cargo: { equals: cargo.trim(), mode: 'insensitive' } },
-      });
-
-      if (!ofertaExistente) {
-        const creador = await prisma.usuario.findFirst({ where: { rol: 'ANALISTA' } });
-        ofertaExistente = await prisma.oferta.create({
-          data: {
-            cargo: cargo.trim(),
-            familiaCargo: familiaCargo || 'Operaciones y Centros de Cultivo',
-            ubicacion: ubicacion || 'Puerto Montt',
-            unidad: unidad || 'General',
-            descripcion: `Proceso de admisión directa para ${cargo.trim()}`,
-            funciones: `Funciones asociadas al cargo de ${cargo.trim()}`,
-            requisitos: `Requisitos estándar del perfil para ${cargo.trim()}`,
-            creadorId: creador.id,
-          },
-        });
-      }
-      ofertaFinalId = ofertaExistente.id;
-    }
-
-    const postulante = await prisma.postulante.upsert({
-      where: { rut },
-      update: { nombre, email, telefono },
-      create: { nombre, rut, email, telefono },
-    });
-
-    const fileBuffer = fs.readFileSync(req.file.path);
-    const textoCV = await extraerTextoDesdeBuffer(fileBuffer, req.file.originalname);
-    const base64CV = fileBuffer.toString('base64');
-
-    const postulacion = await prisma.postulacion.create({
-      data: {
-        postulanteId: postulante.id,
-        ofertaId: ofertaFinalId,
-        carpetaNombre: req.carpetaPostulante,
-        cvRutaArchivo: req.file.path,
-        cvNombreOriginal: req.file.originalname,
-        cvTextoExtraido: textoCV || null,
-        cvContenidoBase64: base64CV,
-      },
-      include: { oferta: true },
-    });
-
-    const evaluadorDefault = await prisma.usuario.findFirst({
-      where: { rol: 'EVALUADOR' },
-    });
-
-    if (evaluadorDefault) {
-      await prisma.solicitudEvaluacion.create({
-        data: {
-          postulacionId: postulacion.id,
-          responsableId: evaluadorDefault.id,
-          estado: 'PENDIENTE',
-        },
-      });
-    }
-
-    res.status(201).json({
-      mensaje: 'Postulación registrada correctamente',
-      postulacion: {
-        id: postulacion.id,
-        postulanteId: postulacion.postulanteId,
-        ofertaId: postulacion.ofertaId,
-        carpetaNombre: postulacion.carpetaNombre,
-        cvNombreOriginal: postulacion.cvNombreOriginal,
-        oferta: postulacion.oferta,
-      },
-    });
-  } catch (error) {
-    if (error.code === 'P2002') {
-      return res.status(409).json({ error: 'Ya registraste una postulación para esta oferta.' });
-    }
-    res.status(400).json({ error: error.message });
-  }
-});
-
-app.patch('/api/evaluaciones/:id', verificarToken, async (req, res) => {
-  const { estado, fechaEvaluacion, observaciones, responsableId, googleEventId, meetLink } = req.body;
-  try {
-    const previa = await prisma.solicitudEvaluacion.findUnique({
-      where: { id: Number(req.params.id) },
-    });
-
-    const evaluacion = await prisma.solicitudEvaluacion.update({
-      where: { id: Number(req.params.id) },
-      data: {
-        ...(estado && { estado }),
-        ...(fechaEvaluacion && { fechaEvaluacion: new Date(fechaEvaluacion) }),
-        ...(observaciones !== undefined && { observaciones }),
-        ...(responsableId && { responsableId: Number(responsableId) }),
-        ...(googleEventId && { googleEventId }),
-        ...(meetLink && { meetLink }),
-      },
-      include: {
-        postulacion: { include: { postulante: true, oferta: true } },
-        responsable: { select: { id: true, nombre: true, email: true } },
-      },
-    });
-
-    // Notificar cambio de estado al postulante y al evaluador responsable
-    const cambioEstado = estado && previa && previa.estado !== estado;
-    if (cambioEstado) {
-      const postulante = evaluacion.postulacion?.postulante;
-      const oferta = evaluacion.postulacion?.oferta;
-      const responsable = evaluacion.responsable;
-      const cargoNombre = oferta?.cargo || 'Proceso de Selección';
-
-      // 1) Correo al Postulante
-      if (postulante?.email) {
-        await enviarCorreoBrevo({
-          toEmail: postulante.email,
-          toName: postulante.nombre,
-          subject: `Actualización de tu Postulación (${estado}) - AquaChile`,
-          htmlContent: `
-            <div style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">
-              <h2 style="color: #0d3c61;">Hola ${postulante.nombre},</h2>
-              <p>Te informamos que el estado de tu evaluación psicolaboral para el cargo de <strong>${cargoNombre}</strong> ha sido actualizado a:</p>
-              <div style="margin: 16px 0; padding: 12px 16px; background-color: #f0f7ff; border-left: 4px solid #0d3c61; font-weight: bold; color: #0d3c61;">
-                Estado actual: ${estado}
-              </div>
-              <p>Nuestro equipo continuará informándote oportunamente sobre las siguientes etapas del proceso.</p>
-              <br/>
-              <p>Atentamente,<br/><strong>Equipo de Reclutamiento y Selección - AquaChile</strong></p>
-            </div>
-          `,
-        });
-      }
-
-      // 2) Correo al Evaluador / Responsable asignado
-      if (responsable?.email) {
-        await enviarCorreoBrevo({
-          toEmail: responsable.email,
-          toName: responsable.nombre,
-          subject: `[Seguimiento Interno] Cambio de estado: ${postulante?.nombre} → ${estado}`,
-          htmlContent: `
-            <div style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">
-              <h3 style="color: #0d3c61;">Actualización de Evaluación Psicolaboral</h3>
-              <p>Hola <strong>${responsable.nombre}</strong>,</p>
-              <p>Se registró un cambio de estado en la plataforma:</p>
-              <ul>
-                <li><strong>Candidato:</strong> ${postulante?.nombre} (RUT: ${postulante?.rut})</li>
-                <li><strong>Cargo:</strong> ${cargoNombre}</li>
-                <li><strong>Estado anterior:</strong> ${previa.estado}</li>
-                <li><strong>Nuevo estado:</strong> ${estado}</li>
-              </ul>
-              <p>Ingresa al sistema para revisar el expediente completo.</p>
-            </div>
-          `,
-        });
-      }
-    }
-
-    res.json({
-      ...evaluacion,
-      notificacionEnviada: Boolean(cambioEstado),
-    });
-  } catch (error) {
-    res.status(400).json({ error: error.message });
-  }
-});
-
 
 app.delete('/api/postulaciones/:id', verificarToken, permitirRoles('ANALISTA'), async (req, res) => {
   const id = Number(req.params.id);
   try {
-    const postulacion = await prisma.postulacion.findUnique({
-      where: { id },
-    });
-
+    const postulacion = await prisma.postulacion.findUnique({ where: { id } });
     if (!postulacion) {
-      return res.status(404).json({ error: 'No se encontró la postulación en la base de datos.' });
+      return res.status(404).json({ error: 'Postulación no encontrada.' });
     }
 
-    await prisma.$transaction(async (tx) => {
-      await tx.solicitudEvaluacion.deleteMany({
-        where: { postulacionId: id },
-      });
+    if (postulacion.cvRutaArchivo && fs.existsSync(path.resolve(postulacion.cvRutaArchivo))) {
+      fs.unlinkSync(path.resolve(postulacion.cvRutaArchivo));
+    }
 
-      await tx.postulacion.delete({
-        where: { id },
-      });
-      // Se preserva el registro del Postulante para el Repositorio Histórico de Talentos
-    });
-
-    return res.json({
-      mensaje: 'Postulación eliminada. El perfil del candidato se conserva en el Repositorio de Talentos.',
-    });
+    await prisma.postulacion.delete({ where: { id } });
+    res.json({ mensaje: 'Postulación eliminada. El perfil base se conserva en el Repositorio de Talentos.' });
   } catch (error) {
-    console.error('Error al eliminar postulación:', error);
-    return res.status(500).json({ error: 'No se pudo eliminar la postulación: ' + error.message });
+    res.status(400).json({ error: 'Error al eliminar postulación: ' + error.message });
   }
 });
 
-// ==========================================
-// 3.1 REPOSITORIO DE TALENTOS (BASE HISTÓRICA DE CANDIDATOS)
-// ==========================================
 app.get('/api/talentos', verificarToken, async (req, res) => {
   try {
     const talentos = await prisma.postulante.findMany({
       include: {
         postulaciones: {
           include: {
-            oferta: { select: { id: true, cargo: true, familiaCargo: true, ubicacion: true } },
-            evaluacion: { select: { id: true, estado: true, fechaEvaluacion: true, observaciones: true } },
+            oferta: { select: { cargo: true, familiaCargo: true, ubicacion: true } },
+            evaluacion: { select: { estado: true, fechaEvaluacion: true, observaciones: true } },
           },
-          orderBy: { fechaPostulacion: 'desc' },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: { updatedAt: 'desc' },
     });
     res.json(talentos);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Error al consultar repositorio de talentos: ' + error.message });
   }
 });
-
 
 // ==========================================
 // 3.2 CARPETA DIGITAL DURADERA DEL POSTULANTE
 // ==========================================
 const uploadDocumento = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 8 * 1024 * 1024 }, // Máx 8 MB por archivo
+  limits: { fileSize: 8 * 1024 * 1024 },
 });
 
 app.get('/api/postulantes/:postulanteId/documentos', verificarToken, async (req, res) => {
@@ -604,7 +626,7 @@ app.post(
       const nuevoDoc = await prisma.documentoPostulante.create({
         data: {
           postulanteId,
-          nombreOriginal: req.file.originalname,
+          nombreOriginal: decodificarNombreArchivo(req.file.originalname),
           categoria,
           mimeType: req.file.mimetype,
           contenidoBase64: req.file.buffer.toString('base64'),
@@ -639,10 +661,11 @@ app.get('/api/documentos/:docId/descargar', verificarToken, async (req, res) => 
       return res.status(404).json({ error: 'Documento no encontrado.' });
     }
 
+    const nombreDescarga = decodificarNombreArchivo(doc.nombreOriginal);
     const buffer = Buffer.from(doc.contenidoBase64, 'base64');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${encodeURIComponent(doc.nombreOriginal)}"`
+      `attachment; filename="${encodeURIComponent(nombreDescarga)}"`
     );
     res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
     return res.send(buffer);
@@ -662,119 +685,81 @@ app.delete('/api/documentos/:docId', verificarToken, async (req, res) => {
 });
 
 // ==========================================
-// 4. NOTIFICACIONES POR CORREO (BREVO API HTTP - PUERTO 443)
+// 4. GESTIÓN DE EVALUACIONES PSICOLABORALES (KANBAN + DETALLE)
 // ==========================================
+app.patch('/api/evaluaciones/:id', verificarToken, async (req, res) => {
+  const id = Number(req.params.id);
+  const { estado, responsableId, fechaEvaluacion, observaciones, googleEventId, meetLink } = req.body;
 
-app.post(['/api/enviar-confirmacion', '/api/api/enviar-confirmacion'], async (req, res) => {
-  const { nombre, email, cargo, fecha, hora, notas, meetLink, estadoCita } = req.body;
-
-  if (!process.env.BREVO_API_KEY) {
-    return res.status(500).json({ success: false, error: 'Falta BREVO_API_KEY en Render.' });
-  }
-
-  const tieneMeetConfirmado = Boolean(meetLink && meetLink !== 'https://meet.google.com/new');
-  const esReservaPendienteEnlace = estadoCita === 'AGENDADA_SIN_ENLACE' || (fecha && !tieneMeetConfirmado);
-
-  const asuntoCorreo = tieneMeetConfirmado
-    ? 'Citación Confirmada con Google Meet - AquaChile'
-    : esReservaPendienteEnlace
-      ? 'Reserva de Horario de Entrevista (Enlace por confirmar) - AquaChile'
-      : 'Notificación de Proceso - AquaChile';
-
-  console.log(`Enviando correo vía Brevo API a: ${email} | EstadoCita: ${estadoCita || 'GENERAL'}`);
+  const mapaEstados = {
+    Pendiente: 'PENDIENTE',
+    'En Proceso': 'EN_PROCESO',
+    Finalizada: 'FINALIZADA',
+    PENDIENTE: 'PENDIENTE',
+    EN_PROCESO: 'EN_PROCESO',
+    FINALIZADA: 'FINALIZADA',
+  };
 
   try {
-    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'api-key': process.env.BREVO_API_KEY,
-        'content-type': 'application/json',
+    const evaluacionActualizada = await prisma.solicitudEvaluacion.update({
+      where: { id },
+      data: {
+        ...(estado && { estado: mapaEstados[estado] || estado }),
+        ...(responsableId && { responsableId: Number(responsableId) }),
+        ...(fechaEvaluacion && { fechaEvaluacion: new Date(fechaEvaluacion) }),
+        ...(observaciones !== undefined && { observaciones }),
+        ...(googleEventId && { googleEventId }),
+        ...(meetLink && { meetLink }),
       },
-      body: JSON.stringify({
-        sender: {
-          name: 'AquaChile Reclutamiento',
-          email: process.env.EMAIL_USER || 'benjamin.montoya2006@gmail.com',
-        },
-        to: [{ email, name: nombre }],
-        subject: asuntoCorreo,
-        htmlContent: `
-          <div style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">
-            <h2 style="color: #0d3c61;">Hola ${nombre},</h2>
-            <p>Te informamos sobre tu proceso asociado al cargo de <strong>${cargo}</strong>.</p>
-            ${fecha ? `<p><strong>Fecha programada:</strong> ${fecha}${hora ? ` (${hora})` : ''}</p>` : ''}
-            ${notas ? `<p><strong>Detalles:</strong> ${notas}</p>` : ''}
-            ${
-              tieneMeetConfirmado
-                ? `<div style="margin: 20px 0; padding: 14px; background-color: #f0f7ff; border-left: 4px solid #0d3c61; border-radius: 4px;">
-                     <p style="margin: 0 0 8px 0; color: #0d3c61;"><strong>Videollamada confirmada (Google Meet):</strong></p>
-                     <a href="${meetLink}" target="_blank" style="display: inline-block; padding: 10px 18px; background-color: #0d3c61; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Unirse a la reunión en Google Meet</a>
-                     <p style="margin: 8px 0 0 0; font-size: 12px; color: #555;">Enlace directo: <a href="${meetLink}">${meetLink}</a></p>
-                   </div>`
-                : esReservaPendienteEnlace
-                  ? `<div style="margin: 20px 0; padding: 14px; background-color: #fff8e6; border-left: 4px solid #d97706; border-radius: 4px;">
-                       <p style="margin: 0; color: #92400e;"><strong>Estado de la sala:</strong> Horario reservado. El enlace definitivo de videollamada o confirmación de sala presencial será enviado a la brevedad por el evaluador asignado.</p>
-                     </div>`
-                  : ''
-            }
-            <p>Tu proceso de evaluación psicolaboral continúa activo en nuestro sistema.</p>
-            <br/>
-            <p>Atentamente,<br/><strong>Equipo de Reclutamiento y Selección - AquaChile</strong></p>
-          </div>
-        `,
-      }),
+      include: {
+        postulacion: { include: { postulante: true, oferta: true } },
+        responsable: { select: { id: true, nombre: true, email: true } },
+      },
     });
 
-    const data = await response.json();
+    if (estado) {
+      const estadoNorm = mapaEstados[estado] || estado;
+      const estadoPost =
+        estadoNorm === 'FINALIZADA'
+          ? 'SELECCIONADO'
+          : estadoNorm === 'EN_PROCESO'
+          ? 'EN_EVALUACION'
+          : 'RECIBIDA';
 
-    if (!response.ok) {
-      console.error('ERROR BREVO API:', data);
-      return res.status(response.status).json({ success: false, error: data.message || data });
+      await prisma.postulacion.update({
+        where: { id: evaluacionActualizada.postulacionId },
+        data: { estado: estadoPost },
+      });
     }
 
-    console.log('Correo enviado con éxito vía Brevo:', data.messageId);
-    return res.status(200).json({ success: true, messageId: data.messageId });
+    res.json(evaluacionActualizada);
   } catch (error) {
-    console.error('ERROR DE RED BREVO:', error);
-    return res.status(500).json({ success: false, error: error.message });
+    res.status(400).json({ error: 'Error al actualizar evaluación: ' + error.message });
   }
 });
 
 // ==========================================
-// 5. ASISTENTE DE INTELIGENCIA ARTIFICIAL (GROQ + CV REAL + OFERTA REAL)
+// 5. APOYO DE INTELIGENCIA ARTIFICIAL (CON PRIVACIDAD Y SUPERVISIÓN HUMANA)
 // ==========================================
-
 app.post('/api/ia/analizar-candidato', verificarToken, async (req, res) => {
-  const { postulacionId, cargo, familiaCargo, observacionesPrevias } = req.body;
-
-  if (!cargo && !postulacionId) {
-    return res.status(400).json({ error: 'Se requiere postulacionId o cargo para el análisis.' });
-  }
+  const { postulacionId, nombrePostulante, cargo, familiaCargo, observacionesPrevias } = req.body;
 
   try {
+    const apiKey = process.env.GROQ_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'El servicio de IA no tiene configurada la clave GROQ_API_KEY en el servidor.',
+      });
+    }
+
     let postulacionDB = null;
     if (postulacionId) {
       postulacionDB = await prisma.postulacion.findUnique({
         where: { id: Number(postulacionId) },
-        include: {
-          oferta: true,
-          evaluacion: true,
-        },
+        include: { oferta: true, postulante: true },
       });
     }
 
-    const cargoBruto = postulacionDB?.oferta?.cargo || cargo || 'Cargo no especificado';
-    const cargoLimpio = cargoBruto.replace(/\s*Test\s*\d+$/i, '').trim() || cargoBruto;
-    const familiaReal = postulacionDB?.oferta?.familiaCargo || familiaCargo || 'Operaciones y Producción';
-    const descripcionOferta = postulacionDB?.oferta?.descripcion || 'No especificada';
-    const funcionesOferta = postulacionDB?.oferta?.funciones || 'No especificadas';
-    const requisitosOferta = postulacionDB?.oferta?.requisitos || 'No especificados';
-    const obsReales =
-      (observacionesPrevias && observacionesPrevias.trim()) ||
-      postulacionDB?.evaluacion?.observaciones ||
-      '';
-
-    // Prioriza texto persistido en Neon; si no existe, intenta extraer desde disco o Base64
     let textoCV = postulacionDB?.cvTextoExtraido || '';
     if (!textoCV && postulacionDB?.cvRutaArchivo && fs.existsSync(path.resolve(postulacionDB.cvRutaArchivo))) {
       const diskBuffer = fs.readFileSync(path.resolve(postulacionDB.cvRutaArchivo));
@@ -784,184 +769,206 @@ app.post('/api/ia/analizar-candidato', verificarToken, async (req, res) => {
       textoCV = await extraerTextoDesdeBuffer(dbBuffer, postulacionDB.cvNombreOriginal);
     }
 
-    // Anonimización PII antes de enviar a Groq
-    if (textoCV) {
-      textoCV = textoCV
-        .replace(/\b\d{1,2}\.?\d{3}\.?\d{3}-[\dkK]\b/g, '[RUT_ANONIMIZADO]')
-        .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, '[EMAIL_ANONIMIZADO]')
-        .replace(/(\+?56\s?9\s?\d{4}\s?\d{4})/g, '[TELEFONO_ANONIMIZADO]');
+    if (textoCV && postulacionDB && !postulacionDB.cvTextoExtraido) {
+      await prisma.postulacion.update({
+        where: { id: postulacionDB.id },
+        data: { cvTextoExtraido: textoCV },
+      }).catch(() => {});
     }
 
-    const groqApiKey = (process.env.GROQ_API_KEY || '').trim();
-    if (!groqApiKey) {
-      return res.status(500).json({ error: 'GROQ_API_KEY no configurada en Render.' });
-    }
-
-    const promptReal = `Eres un Psicólogo Laboral Senior de AquaChile (industria salmonicultora/acuícola en el sur de Chile).
-Analiza de forma objetiva, rigurosa y consistente la adecuación de un candidato para el cargo real indicado, basándote EXCLUSIVAMENTE en los antecedentes entregados (sin inventar experiencia que no aparezca en el CV ni en las observaciones).
-
-=== PERFIL DEL CARGO ===
-- Cargo: ${cargoLimpio}
-- Familia ocupacional: ${familiaReal}
-- Descripción del puesto: ${descripcionOferta}
-- Funciones principales: ${funcionesOferta}
-- Requisitos del perfil: ${requisitosOferta}
-
-=== ANTECEDENTES DEL CANDIDATO (ANONIMIZADOS) ===
-- Contenido extraído del CV: ${
-      textoCV
-        ? textoCV
-        : 'ATENCIÓN: No se encontró texto legible en el CV adjunto (puede ser un archivo escaneado sin OCR o postulación sin texto). Evalúa con cautela indicando esta limitación.'
-    }
-- Observaciones clínicas/entrevista previas del evaluador: ${obsReales ? obsReales : 'Sin observaciones registradas aún.'}
-
-=== REGLAS ESTRICTAS DE EVALUACIÓN ===
-1. "puntajeOrientativo" (entero de 0 a 100):
-  - Si el CV está vacío o no tiene relación con "${cargoLimpio}", asigna un puntaje bajo/moderado realista (entre 35 y 60) explicando que falta evidencia documental.
-  - Si el CV cumple parcialmente los requisitos de "${cargoLimpio}", asigna entre 61 y 79.
-  - Solo asigna 80 o más si el CV demuestra experiencia directa y verificable en funciones y requisitos de "${cargoLimpio}".
-2. "resumen": 2 a 3 oraciones técnicas que contrasten directamente lo encontrado en el CV/observaciones con los requisitos reales de "${cargoLimpio}".
-3. "criteriosEvaluados": exactamente 3 puntos concretos sobre brechas o fortalezas reales detectadas respecto a "${cargoLimpio}" (ej. años de experiencia, certificaciones, conocimientos técnicos específicos del puesto).
-4. "preguntasSugeridas": exactamente 3 preguntas de entrevista conductual (metodología STAR) diseñadas específicamente para validar los requisitos críticos y brechas detectadas para "${cargoLimpio}" (prohibido usar preguntas genéricas de relleno).
-
-Responde ÚNICAMENTE con un JSON válido:
-{
-  "puntajeOrientativo": 55,
-  "resumen": "...",
-  "criteriosEvaluados": ["...", "...", "..."],
-  "preguntasSugeridas": ["...", "...", "..."]
-}`;
-
-    // 1. Obtener automáticamente un LLM generativo vigente en tu cuenta de Groq
-    const modelsRes = await fetch('https://api.groq.com/openai/v1/models', {
-      headers: { Authorization: `Bearer ${groqApiKey}` },
+    const textoCVAnonimizado = anonimizarTextoCV(textoCV, {
+      nombre: postulacionDB?.postulante?.nombre || nombrePostulante,
     });
 
-    if (!modelsRes.ok) {
-      const errModelos = await modelsRes.text();
-      return res.status(502).json({
-        error: 'Error Groq Models (' + modelsRes.status + '): ' + errModelos,
-      });
-    }
+    const cargoFinal = postulacionDB?.oferta?.cargo || cargo || 'Cargo operativo/técnico';
+    const familiaFinal = postulacionDB?.oferta?.familiaCargo || familiaCargo || 'Acuicultura';
+    const descripcionOferta = postulacionDB?.oferta?.descripcion || '';
+    const funcionesOferta = postulacionDB?.oferta?.funciones || '';
+    const requisitosOferta = postulacionDB?.oferta?.requisitos || '';
 
-    const modelsData = await modelsRes.json();
-    const modelosChat = (modelsData.data || [])
-      .map((m) => m.id)
-      .filter((id) => {
-        const lower = id.toLowerCase();
-        return (
-          !lower.includes('whisper') &&
-          !lower.includes('guard') &&
-          !lower.includes('safeguard') &&
-          !lower.includes('tts') &&
-          !lower.includes('embed') &&
-          !lower.includes('orpheus') &&
-          !lower.includes('playai') &&
-          !lower.includes('compound')
-        );
-      });
+    const promptUsuario = `Analiza de forma objetiva y transparente la adecuación de un candidato (datos personales anonimizados por privacidad) para la siguiente vacante en AquaChile:
 
-    const modeloActivo =
-      modelosChat.find((id) => id.toLowerCase().includes('llama-4')) ||
-      modelosChat.find((id) => id.toLowerCase().includes('gpt-oss-120b')) ||
-      modelosChat.find((id) => id.toLowerCase().includes('gpt-oss')) ||
-      modelosChat.find((id) => id.toLowerCase().includes('qwen')) ||
-      modelosChat.find((id) => id.toLowerCase().includes('70b')) ||
-      modelosChat.find((id) => id.toLowerCase().includes('8b')) ||
-      modelosChat[0];
+VACANTE:
+- Cargo: ${cargoFinal}
+- Familia ocupacional: ${familiaFinal}
+- Descripción: ${descripcionOferta || 'No especificada'}
+- Funciones principales: ${funcionesOferta || 'No especificadas'}
+- Requisitos del cargo: ${requisitosOferta || 'No especificados'}
 
-    if (!modeloActivo) {
-      return res.status(502).json({
-        error: 'No hay modelos generativos disponibles en Groq: ' + JSON.stringify((modelsData.data || []).map((m) => m.id)),
-      });
-    }
+ANTECEDENTES DEL CANDIDATO (CV ANONIMIZADO):
+${textoCVAnonimizado || 'No se pudo extraer texto legible del archivo CV.'}
 
-    // 2. Ejecutar el análisis psicolaboral con el modelo activo detectado
-    const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+OBSERVACIONES PREVIAS DEL EVALUADOR:
+${observacionesPrevias || 'Sin observaciones previas.'}
+
+INSTRUCCIONES DE EVALUACIÓN:
+1. Evalúa exclusivamente competencias técnicas, experiencia laboral, formación y alineación con los requisitos del cargo.
+2. Si el CV no contiene información legible o evidencia insuficiente para el cargo, asigna un puntaje bajo (ej. 35-55) y explicítalo en el resumen.
+3. Si el CV demuestra experiencia directa y sólida en funciones y requisitos del cargo, asigna un puntaje proporcionalmente alto (ej. 80-95).
+4. Responde ÚNICAMENTE con un JSON válido con esta estructura exacta:
+{
+  "puntajeOrientativo": <número entero entre 0 y 100>,
+  "resumen": "<síntesis objetiva de 2 a 3 oraciones sobre fortalezas y brechas respecto al cargo>",
+  "criteriosEvaluados": [
+    "<criterio 1 evaluado>",
+    "<criterio 2 evaluado>",
+    "<criterio 3 evaluado>"
+  ],
+  "preguntasSugeridas": [
+    "<pregunta conductual STAR 1>",
+    "<pregunta conductual STAR 2>",
+    "<pregunta conductual STAR 3>"
+  ]
+}`;
+
+    const groqResponse = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${groqApiKey}`,
+        Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        model: modeloActivo,
+        model: 'llama-3.3-70b-versatile',
+        temperature: 0.2,
+        response_format: { type: 'json_object' },
         messages: [
           {
             role: 'system',
             content:
-              'Eres un psicólogo laboral experto en selección acuícola. Respondes exclusivamente en JSON válido en español, con criterios técnicos estrictos y consistentes.',
+              'Eres un psicólogo organizacional experto en reclutamiento y selección para la industria acuícola en Chile. Entregas análisis objetivos, libres de sesgos, basados estrictamente en evidencia documental del CV y requisitos del cargo. Siempre respondes en formato JSON válido.',
           },
-          { role: 'user', content: promptReal },
+          { role: 'user', content: promptUsuario },
         ],
-        temperature: 0.1,
-        max_tokens: 1200,
-        response_format: { type: 'json_object' },
       }),
     });
 
-    if (!groqRes.ok) {
-      const errDetalle = await groqRes.text();
-      console.error('Error Groq API:', groqRes.status, errDetalle);
-      return res.status(502).json({
-        error: 'Error Groq (' + groqRes.status + ') con modelo ' + modeloActivo + ': ' + errDetalle,
-      });
+    if (!groqResponse.ok) {
+      const errBody = await groqResponse.text();
+      throw new Error(`Error en API de IA (${groqResponse.status}): ${errBody}`);
     }
 
-    const groqData = await groqRes.json();
-    const parsed = JSON.parse(groqData.choices[0].message.content);
+    const groqData = await groqResponse.json();
+    const contenidoRaw = groqData.choices?.[0]?.message?.content || '{}';
+    const analisis = JSON.parse(contenidoRaw);
 
-    const resultado = {
-      puntajeOrientativo: Math.min(100, Math.max(0, Number(parsed.puntajeOrientativo) || 50)),
-      resumen: parsed.resumen,
-      criteriosEvaluados: Array.isArray(parsed.criteriosEvaluados) ? parsed.criteriosEvaluados : [],
-      preguntasSugeridas: Array.isArray(parsed.preguntasSugeridas) ? parsed.preguntasSugeridas : [],
-    };
+    const puntajeFinal = Math.max(0, Math.min(100, Number(analisis.puntajeOrientativo) || 50));
+    const resumenFinal = analisis.resumen || 'Análisis generado sin observaciones adicionales.';
+    const criteriosFinales = Array.isArray(analisis.criteriosEvaluados)
+      ? analisis.criteriosEvaluados
+      : ['Alineación con requisitos del cargo', 'Experiencia laboral declarada'];
+    const preguntasFinales = Array.isArray(analisis.preguntasSugeridas)
+      ? analisis.preguntasSugeridas
+      : ['Cuéntame sobre una experiencia relevante asociada a este cargo.'];
 
     if (postulacionId) {
       await prisma.postulacion.update({
         where: { id: Number(postulacionId) },
         data: {
-          puntajeIA: resultado.puntajeOrientativo,
-          resumenIA: resultado.resumen,
-          preguntasIA: resultado.preguntasSugeridas.join('\n'),
+          puntajeIA: puntajeFinal,
+          resumenIA: resumenFinal,
+          preguntasIA: preguntasFinales.join('\n'),
         },
       });
     }
 
-    return res.json(resultado);
-  } catch (error) {
-    console.error('Error interno en /api/ia/analizar-candidato:', error);
-    return res.status(500).json({
-      error: 'Error interno IA: ' + (error?.message || String(error)),
+    res.json({
+      puntajeOrientativo: puntajeFinal,
+      resumen: resumenFinal,
+      criteriosEvaluados: criteriosFinales,
+      preguntasSugeridas: preguntasFinales,
+      avisoEtico:
+        'Resultado generado por IA como apoyo orientativo al evaluador. No constituye una decisión automatizada y requiere validación profesional.',
     });
+  } catch (error) {
+    res.status(500).json({ error: 'Error en módulo de IA: ' + error.message });
   }
 });
 
 // ==========================================
-// INICIAR SERVIDOR (ASEGURANDO COLUMNAS EN BD)
+// 6. NOTIFICACIONES POR CORREO (RESEND)
 // ==========================================
+app.post('/api/enviar-confirmacion', async (req, res) => {
+  const { nombre, email, cargo, fecha, hora, notas, meetLink, estadoCita } = req.body;
 
-const PORT = process.env.PORT || 3001;
-
-function iniciarServidor() {
-  if (process.env.NODE_ENV !== 'test') {
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`Servidor corriendo en el puerto ${PORT}`);
-      console.log(`Documentación Swagger disponible en http://localhost:${PORT}/api-docs`);
-    });
+  if (!email) {
+    return res.status(400).json({ error: 'El correo del destinatario es obligatorio.' });
   }
 
-  prisma
-    .$executeRawUnsafe('ALTER TABLE "Postulacion" ADD COLUMN IF NOT EXISTS "cvTextoExtraido" TEXT;')
-    .then(() =>
-      prisma.$executeRawUnsafe(
-        'ALTER TABLE "Postulacion" ADD COLUMN IF NOT EXISTS "cvContenidoBase64" TEXT;'
-      )
-    )
-    .then(() => console.log('Columnas cvTextoExtraido y cvContenidoBase64 listas en PostgreSQL.'))
-    .catch((err) => console.error('Error al verificar columnas en PostgreSQL:', err.message));
-}
+  const esAgendamiento = Boolean(fecha && hora);
+  const tieneMeetReal = Boolean(meetLink && /^https?:\/\/.+/i.test(meetLink));
 
-iniciarServidor();
+  const asunto = esAgendamiento
+    ? tieneMeetReal
+      ? `Citación Entrevista Psicolaboral (Google Meet) - ${cargo} | AquaChile`
+      : `Reserva de Horario Entrevista Psicolaboral - ${cargo} | AquaChile`
+    : `Confirmación de Postulación - ${cargo} | AquaChile`;
 
-export default app;
+  const bloqueMeetHtml = tieneMeetReal
+    ? `
+      <div style="margin: 18px 0; padding: 14px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px;">
+        <p style="margin: 0 0 8px 0; color: #0d3c61; font-weight: bold;">Enlace de Videollamada (Google Meet):</p>
+        <a href="${meetLink}" style="display: inline-block; background: #0d3c61; color: #ffffff; padding: 10px 16px; text-decoration: none; border-radius: 6px; font-weight: bold;">
+          Unirse a la reunión
+        </a>
+        <p style="margin: 8px 0 0 0; font-size: 12px; color: #475569;">${meetLink}</p>
+      </div>`
+    : esAgendamiento
+    ? `
+      <div style="margin: 18px 0; padding: 14px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px;">
+        <p style="margin: 0; color: #92400e; font-size: 13px;">
+          <strong>Estado de sala virtual (${estadoCita || 'AGENDADA_SIN_ENLACE'}):</strong> Tu bloque horario ha quedado reservado. El enlace de videollamada o modalidad presencial te será confirmado directamente por el evaluador antes de la sesión.
+        </p>
+      </div>`
+    : '';
+
+  const html = esAgendamiento
+    ? `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #0d3c61; color: white; padding: 20px; text-align: center;">
+          <h2 style="margin: 0;">AquaChile - Selección y Desarrollo</h2>
+        </div>
+        <div style="padding: 24px; color: #334155;">
+          <p>Hola <strong>${nombre}</strong>,</p>
+          <p>Te informamos que se ha registrado una sesión en tu proceso de evaluación psicolaboral para el cargo de <strong>${cargo}</strong>.</p>
+          <div style="background-color: #f8fafc; border-left: 4px solid #0d3c61; padding: 16px; margin: 16px 0;">
+            <p style="margin: 4px 0;"><strong>Fecha:</strong> ${fecha}</p>
+            <p style="margin: 4px 0;"><strong>Horario:</strong> ${hora}</p>
+            ${notas ? `<p style="margin: 4px 0;"><strong>Detalle:</strong> ${notas}</p>` : ''}
+          </div>
+          ${bloqueMeetHtml}
+          <p style="font-size: 12px; color: #64748b; margin-top: 24px;">Mensaje enviado por el Sistema de Gestión de Evaluaciones Psicolaborales AquaChile.</p>
+        </div>
+      </div>`
+    : `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #0d3c61; color: white; padding: 20px; text-align: center;">
+          <h2 style="margin: 0;">AquaChile - Portal de Empleos</h2>
+        </div>
+        <div style="padding: 24px; color: #334155;">
+          <p>Hola <strong>${nombre}</strong>,</p>
+          <p>Hemos recibido correctamente tu postulación y currículum vitae para la vacante <strong>${cargo}</strong>.</p>
+          <p>Nuestro equipo de Reclutamiento y Selección revisará tus antecedentes y te contactará en caso de avanzar a la etapa de evaluación psicolaboral.</p>
+          <p style="font-size: 12px; color: #64748b; margin-top: 24px;">AquaChile - Selección y Talento.</p>
+        </div>
+      </div>`;
+
+  try {
+    const data = await resend.emails.send({
+      from: 'AquaChile Selección <onboarding@resend.dev>',
+      to: [email],
+      subject: asunto,
+      html,
+    });
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ error: 'Error al enviar correo: ' + error.message });
+  }
+});
+
+// ==========================================
+// ARRANQUE DEL SERVIDOR
+// ==========================================
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, () => {
+  console.log(`Servidor Backend AquaChile activo en http://localhost:${PORT}`);
+});
