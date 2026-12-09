@@ -997,9 +997,13 @@ app.post('/api/enviar-confirmacion', async (req, res) => {
 });
 
 // ==========================================
-// ARRANQUE DEL SERVIDOR
+// EXPORTACIÓN PARA TESTING Y ARRANQUE DEL SERVIDOR
 // ==========================================
+export { app, prisma, decodificarNombreArchivo, extraerTextoDesdeBuffer, anonimizarTextoCV };
+
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => {
-  console.log(`Servidor Backend AquaChile activo en http://localhost:${PORT}`);
-});
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(PORT, () => {
+    console.log(`Servidor Backend AquaChile activo en http://localhost:${PORT}`);
+  });
+}
